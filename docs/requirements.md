@@ -45,5 +45,7 @@ inside a batch could not be traced to its own merge.
   queue watches; whom it applies to and who may push, the owner's reconcile keeps: design.md step 8.)
 - **REQ-11 It is checked itself.** Every pull request to this repository is checked before it
   merges (pr.yml, `tests/check.sh`): the queue's cases against a real Forgejo of the real forge's
-  release, none skipped, and the package the homelab runs. Main requires that check (the homelab's
-  `aae-dev.nix`, `merge.checks`). A fault here would stop every merge it gates.
+  release, none skipped, and the package the homelab runs. Main requires that check, once it is
+  seen to run (the homelab's `aae-dev.nix`, `merge.checks`). A fault here would stop every merge
+  it gates. Each check fetches the Forgejo release from codeberg (the `pr` slot keeps no cache):
+  while codeberg is down, checks here fail, and nothing merges unchecked.
