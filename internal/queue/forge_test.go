@@ -1,8 +1,8 @@
 package queue
 
 // The queue against a real Forgejo (the same release as the real forge), with made-up
-// accounts: AAE's throwaway forge (its tests/local/cmd/forge), whose JSON (url, tokens,
-// passwords) is named by MQ_FORGE_JSON. Skipped without it. Actions are off there, so the
+// accounts: tests/forge.sh starts it, and its JSON (url, tokens) is named by MQ_FORGE_JSON.
+// Skipped without it (tests/check.sh then fails). Actions are off there, so the
 // repository's check is stood in for: a trial whose tree holds FAIL fails, one holding SILENT
 // gives no result, anything else passes; set by bruce as "pr / check (pull_request_target)".
 

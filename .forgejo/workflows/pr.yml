@@ -1,0 +1,39 @@
+# The check of a pull request, at each new commit, before anybody has read it:
+# tests/check.sh (go vet; every test, the queue's against a throwaway Forgejo of
+# the real forge's release, none skipped; nix build). This file is main's
+# whatever the pull request says (pull_request_target), so a change to it counts
+# from the next pull request on.
+#
+# What it runs is the pull request's own code, so only on `pr`: a runner slot of
+# the homelab's that reaches the internet and the forge, and nothing else at
+# home (homelab D68). No secret, and the checkout keeps no token.
+name: pr
+
+on:
+  pull_request_target:
+    branches: [main]
+
+# A newer commit ends the check of the one before.
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: pr
+    timeout-minutes: 30
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          # An agent's pull request is from a fork, which the action refuses
+          # here unless told. What it warns of isn't so: the forge gives a
+          # fork's job a token that only reads, and there are no secrets.
+          allow-unsafe-pr-checkout: true
+      # The log has an end: the forge holds a job's log in memory.
+      - shell: bash
+        run: |
+          nix shell --inputs-from . nixpkgs#go nixpkgs#git nixpkgs#curl nixpkgs#python3 -c tests/check.sh 2>&1 |
+            head -n 50000 | head -c 2000000
+          exit "${PIPESTATUS[0]}"
