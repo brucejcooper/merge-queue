@@ -41,7 +41,11 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    they are made again on the branch. A comment on it says what it was checked as, and where.
 
 Each step goes on whatever the one before met: a trial that can't be made now doesn't keep a
-passed front from its merge.
+passed front from its merge. One pull request that can't be read (the forge answers an error
+for it, its schedule, its approval or its reviews) is left as it is for that look, and the error
+is logged; the others go on. The forge answering 404 for it means it is gone: it leaves. A
+passed front whose standing couldn't be read in a look isn't let go in that look: what wasn't
+read (an approval taken back, someone asking for changes) may be what stops it.
 
 8. **The rule.** Each look reads the branch's protection as a writer may (`GET
    /branches/<branch>`: protected, the checks it requires, the approvals, whether the queue's

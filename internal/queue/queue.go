@@ -248,6 +248,7 @@ func (q *Queue) tick(ctx context.Context) error {
 	// Those in the queue, as they are now. One that can't be read is left as it is for this look,
 	// and said; the others go on (REQ-7). One the forge no longer has (404) leaves.
 	var errs []error
+	unread := map[int64]bool{} // not let go in this look: what stops it may be what wasn't read
 	for i := 0; i < len(q.s.Entries); i++ {
 		e := q.s.Entries[i]
 		p, ok := byNum[e.Number]
@@ -259,12 +260,14 @@ func (q *Queue) tick(ctx context.Context) error {
 					continue
 				}
 				errs = append(errs, fmt.Errorf("#%d can't be read: %w", e.Number, err))
+				unread[e.Number] = true
 				continue
 			}
 		}
 		why, err := q.stands(ctx, e, p)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("#%d can't be read: %w", e.Number, err))
+			unread[e.Number] = true
 			continue
 		}
 		switch {
@@ -348,7 +351,7 @@ func (q *Queue) tick(ctx context.Context) error {
 	// a passed front from its merge, nor a check from being read (REQ-7).
 	terr := q.trials(ctx)
 	cerr := q.checks(ctx)
-	q.release(ctx)
+	q.release(ctx, unread)
 	q.tellPlaces(ctx)
 	q.watchRule(ctx)
 	return errors.Join(append(errs, terr, cerr)...)
@@ -671,12 +674,14 @@ func (q *Queue) checks(ctx context.Context) error {
 }
 
 // release lets the forge merge the first, once it passed on the branch as it is.
-func (q *Queue) release(ctx context.Context) {
+func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 	if len(q.s.Entries) == 0 {
 		return
 	}
 	e := &q.s.Entries[0]
 	switch {
+	case unread[e.Number] && e.Released.IsZero():
+		// Its approval and reviews weren't read in this look: let go only once they are.
 	case !e.Released.IsZero():
 		if q.now().Sub(e.Released) > releaseWait {
 			q.fail(ctx, 0, "failed", "the forge didn't merge it after it passed",
