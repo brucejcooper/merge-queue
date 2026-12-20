@@ -462,3 +462,37 @@ func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
 		t.Fatalf("told %d times", n)
 	}
 }
+
+// unreadable is a forge that can't say anything of one pull request's schedule.
+type unreadable struct {
+	Forge
+	n int64
+}
+
+func (u *unreadable) Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error) {
+	if n == u.n {
+		return false, "", time.Time{}, fmt.Errorf("500 the forge can't say")
+	}
+	return u.Forge.Scheduled(ctx, repo, n)
+}
+
+// One in the queue that can't be read is left as it is for the look, and the one ahead of it
+// still merges; one the forge no longer has leaves, and the one behind it merges.
+func TestOneThatCantBeReadDoesntStopTheOthers(t *testing.T) {
+	x := newFx(t)
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	b := x.pr("b", map[string]string{"b.txt": "b\n", "SILENT": "x\n"}, true)
+	c := x.pr("c", map[string]string{"c.txt": "c\n"}, true)
+	x.until("all three in", func() bool { _, ok := x.entry(c); return ok })
+	x.q.F = &unreadable{Forge: x.as["aae-merge"], n: b}
+	x.until("#a merged, #b unreadable", func() bool { return x.pull(a).Merged })
+	if _, ok := x.entry(b); !ok {
+		t.Fatal("#b, which couldn't be read, was taken out")
+	}
+	x.q.F = x.as["aae-merge"]
+	x.raw("bruce", "DELETE", fmt.Sprintf("/repos/%s/issues/%d", x.repo, b), nil, nil)
+	x.until("#c merged", func() bool { return x.pull(c).Merged })
+	if g, ok := x.gone(b); !ok || !strings.Contains(g.Why, "gone from the forge") {
+		t.Fatalf("#b: %+v", g)
+	}
+}

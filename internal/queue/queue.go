@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -119,14 +120,17 @@ type Queue struct {
 	// T opens, closes and reopens the trials' check pull requests, from its own fork, into which G
 	// pushes them: an account that only reads the repository (D7), so a trial's own workflows
 	// that a pull request starts wait for a person's approval, as any fork's do. nil: F.
-	T     Forge
-	G     Git
-	File  string
-	Now   func() time.Time
-	Log   *log.Logger
-	mu    sync.Mutex
-	s     State
-	errAt string
+	T       Forge
+	G       Git
+	File    string
+	Now     func() time.Time
+	Log     *log.Logger
+	mu      sync.Mutex
+	vmu     sync.Mutex // the view's: Snapshot never waits for a look
+	view    []byte
+	viewErr string
+	s       State
+	errAt   string
 }
 
 // trials is the account the check pull requests are the trials' own.
@@ -139,6 +143,9 @@ func (q *Queue) trialsForge() Forge {
 
 // Load reads the kept state, if any.
 func (q *Queue) Load() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	defer q.keepView()
 	q.s = State{Repo: q.C.Repo, Branch: q.C.Branch}
 	b, err := os.ReadFile(q.File)
 	if os.IsNotExist(err) {
@@ -166,13 +173,22 @@ func (q *Queue) save() error {
 }
 
 // Snapshot is the state, for the page.
+// It is the queue as the last look left it: a look under way (which may take minutes) doesn't
+// hold the page up.
 func (q *Queue) Snapshot() (State, string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	b, _ := json.Marshal(q.s)
+	q.vmu.Lock()
+	defer q.vmu.Unlock()
 	var s State
-	json.Unmarshal(b, &s)
-	return s, q.errAt
+	json.Unmarshal(q.view, &s)
+	return s, q.viewErr
+}
+
+// keepView keeps what Snapshot shows. The caller holds q.mu.
+func (q *Queue) keepView() {
+	b, _ := json.Marshal(q.s)
+	q.vmu.Lock()
+	q.view, q.viewErr = b, q.errAt
+	q.vmu.Unlock()
 }
 
 func (q *Queue) now() time.Time {
@@ -211,6 +227,7 @@ func (q *Queue) Tick(ctx context.Context) error {
 	if serr := q.save(); serr != nil && err == nil {
 		err = serr
 	}
+	q.keepView()
 	return err
 }
 
@@ -228,18 +245,27 @@ func (q *Queue) tick(ctx context.Context) error {
 		return err
 	}
 
-	// Those in the queue, as they are now.
+	// Those in the queue, as they are now. One that can't be read is left as it is for this look,
+	// and said; the others go on (REQ-7). One the forge no longer has (404) leaves.
+	var errs []error
 	for i := 0; i < len(q.s.Entries); i++ {
 		e := q.s.Entries[i]
 		p, ok := byNum[e.Number]
 		if !ok {
 			if p, err = q.F.Pull(ctx, c.Repo, e.Number); err != nil {
-				return err
+				if forge.Code(err) == http.StatusNotFound {
+					q.leave(ctx, i, Gone{Result: "left", Why: "it is gone from the forge"})
+					i--
+					continue
+				}
+				errs = append(errs, fmt.Errorf("#%d can't be read: %w", e.Number, err))
+				continue
 			}
 		}
 		why, err := q.stands(ctx, e, p)
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("#%d can't be read: %w", e.Number, err))
+			continue
 		}
 		switch {
 		case p.Merged:
@@ -295,7 +321,8 @@ func (q *Queue) tick(ctx context.Context) error {
 		}
 		on, by, at, err := q.F.Scheduled(ctx, c.Repo, p.Number)
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("#%d can't be read: %w", p.Number, err))
+			continue // it joins at a later look
 		}
 		if !on {
 			continue
@@ -304,7 +331,8 @@ func (q *Queue) tick(ctx context.Context) error {
 			continue // failed as it is: it joins again when asked again
 		}
 		if ok, err := q.F.Approved(ctx, c.Repo, p.Number, p.Head, c.Approvers, c.Approvals); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("#%d can't be read: %w", p.Number, err))
+			continue
 		} else if !ok {
 			continue
 		}
@@ -323,7 +351,7 @@ func (q *Queue) tick(ctx context.Context) error {
 	q.release(ctx)
 	q.tellPlaces(ctx)
 	q.watchRule(ctx)
-	return errors.Join(terr, cerr)
+	return errors.Join(append(errs, terr, cerr)...)
 }
 
 // watchRule reads the branch's protection, as far as the queue's account may (a writer sees
