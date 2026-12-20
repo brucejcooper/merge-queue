@@ -107,6 +107,12 @@ that left, with why.
   request starts waits for a person's approval, as any reader's fork's does, while pr.yml
   (`pull_request_target`, main's copy) runs as it does for any pull request. The queue's
   account (write) only reads, sets statuses, comments and cancels scheduled merges.
+  The trials account must be **restricted** as well as a reader: Forgejo 15 (`services/actions/
+  trust.go`) trusts a fork pull request's poster with Actions when it can write the Actions unit
+  (implicitly) or was marked "always trust" on the repository (explicitly), and a restricted
+  user can never be marked so. A "trust once" approval approves only the runs then waiting on
+  that pull request; a later push to it (the next trial) is the trials account's, not trusted,
+  so its runs wait again. So no one approval lets later trials' own workflows run.
 
 ## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
 
