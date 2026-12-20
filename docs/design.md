@@ -1,0 +1,126 @@
+# How the merge queue is built, and why
+
+What it is for: [requirements.md](requirements.md). Bruce's decisions of 2026-12-20, through
+the operator: a plain queue, pipelined, checked at merge time; enforced by the forge for
+everyone; a service of its own, apart from AAE.
+
+## The loop
+
+One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. Every 30 s:
+
+1. **Those in it, as they are now.** A pull request leaves when it is closed, merged, its
+   branch moved (a new commit: it joins again, at the end, when that is approved and its
+   merge asked for), it is a draft, its merge is no longer asked for, or its approval is gone.
+   Those behind one that leaves were made with it in, so their trials are made again.
+2. **The branch moved by anything but the queue** (a merge past it, an override): everyone's
+   trial is made again on the branch as it is, and Bruce is told, once for each commit, by an
+   issue. A merge of the queue's own is told apart by its tree (below).
+3. **Who joins.** An open pull request into the branch whose merge is asked for, "Merge when
+   checks succeed", approved as the forge counts it (by the approvers, on its newest commit,
+   nobody asking for changes), not a draft, in the order asked. One that failed joins again
+   only when its merge is asked again after it failed.
+4. **Trials.** For each of the first `at_once` (2) without one: the trial of the one ahead (or
+   the branch), with this one merged in (`git merge-tree`, then a merge commit whose parents
+   are those two, as the forge's own merge makes), pushed to `mq/<branch>/<number>` in the
+   trials account's fork (D7). A conflict takes it out, said on it. The first push opens a pull
+   request from that branch into the branch: **the check pull request**, titled
+   "merge-queue check of #N (never merged)", the trials account's own. If the forge made it
+   and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
+   the repository's check (pr.yml's `concurrency`) ends the one before.
+5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`) is
+   `success` on its commit. A failure takes that one out: status `failure` on its head, its
+   scheduled merge cancelled, and a comment with the check and the part of the log that says
+   why. No result in `timeout` (90 min): the check pull request is closed and opened again, so
+   the check runs once more; none again: taken out, said.
+6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
+   `merge-queue`: `success` on its own head, saying what it passed as and where. The forge's
+   own scheduled merge then merges it, as whoever asked, by its own merge commit. Not merged in
+   15 min: taken out, said.
+7. **Merged.** Its merge commit's tree is compared with its trial's. The same: the branch is
+   what was checked, and those behind stand as they were made (no check again). Not the same:
+   they are made again on the branch. A comment on it says what it was checked as, and where.
+
+Each step goes on whatever the one before met: a trial that can't be made now doesn't keep a
+passed front from its merge.
+
+8. **The rule.** Each look reads the branch's protection as a writer may (`GET
+   /branches/<branch>`: protected, the checks it requires, the approvals, whether the queue's
+   account may push). A change, or a rule that doesn't require `merge-queue`, is said to
+   `tell` by an issue, once for each. Whom the rule applies to and who may push only the
+   repository's administrators can read: the owner's reconcile (the homelab's) keeps those,
+   puts them back and says so.
+
+The others get a `pending` `merge-queue` status that says where they are. The page (`/`, and
+`/status.json` for AAE's page) shows each queue in order, what each is doing, and the last 20
+that left, with why.
+
+## Decisions
+
+- **D1 Our own small service, not gitea-mq or shunt** (2026-12-20). Both test a temporary
+  branch pushed into the repository itself, checked by a `push` workflow. A push runs the
+  workflow file of the pushed commit, which the pull request can change, with the repository's
+  write token, on any runner it names (main's deploy runner too). Today a pull request's code
+  gets a token that only reads, the pull requests' runner slots, and main's copy of the workflow
+  (`pull_request_target`). Keeping that (REQ-9) needs the trial checked as a pull request from a
+  fork, which neither does. Besides: gitea-mq checks one at a time (its several at once is a
+  batch, landed by a fast-forward, which Bruce turned down), and needs PostgreSQL; shunt
+  batches and bisects, and needs repository admin. Taken from them: the gate is a required
+  status of the queue's own, and the forge's own "merge when checks succeed" merges (gitea-mq,
+  shunt); auto-merge is seen only in the issue timeline (`pull_scheduled_merge`,
+  `pull_cancel_scheduled_merge`), the newest wins (shunt); a pushed pull request leaves; a
+  draft doesn't join; a check that doesn't report is retried, then failed (gitea-mq's timeout);
+  "block on outdated branch" stays off, so the queue decides (shunt); landing never runs ahead
+  of an earlier one (shunt).
+- **D2 The gate is the forge's.** Main's protection requires `merge-queue` alone (not
+  `pr / check`, which an agent's pushed commit fails on purpose: it is checked here instead),
+  for administrators too, and nobody pushes to main. So the merge button refuses everyone until
+  the queue has passed the pull request, whoever asked and through whatever tool.
+- **D3 Who can open the gate.** Forgejo 15 lets any account with write on the repository set
+  any status: it can't limit a required status to one writer. Those that can: the accounts
+  with write (Bruce, `aae-merge`, the queue's account), the Actions token of a run in the
+  repository that isn't a fork's pull request (main's own workflow; and a pull request from a
+  branch of the repository itself, whose check runs its code with a write token, as today),
+  and any token of Bruce's. Deploy keys can't. A forge administrator can also merge past any
+  protection (`force_merge`: Forgejo 15.0.13 lets an instance administrator through whatever
+  `apply_to_admins` says, `services/pull/check.go`). So every way round is seen instead: a
+  commit on the branch that the queue didn't let in is told to Bruce, and the queue checks the
+  rest again on it.
+- **D4 The override sets the status, never lifts the rule.** `merge-queue override -repo R -pr N
+  -reason "..."`, with the token of whoever gives it, writes the reason on the pull request
+  first, then sets `merge-queue` `success` on its head: one named pull request, deliberate, on
+  the record under that person's name, and nothing to put back, since the rule never moved. A
+  commit that must go in is made a pull request first. It works while the queue is down.
+- **D5 Trials are merge commits made like the forge's.** `git merge-tree --write-tree` (no
+  working tree) and `commit-tree` with the two parents; so the forge's merge of the same two
+  commits has the same tree, and the comparison in step 7 holds unless the branch moved.
+- **D6 Kept on disk, re-read on start.** The queue's order, trials and check pull requests are a
+  JSON file; a trial lost from git's cache is made again. A restart goes on where it was.
+- **D7 Two accounts: one writes the status, one opens the checks.** The status needs write on the
+  repository. A pull request from a writer's fork is trusted by the forge: its `pull_request`
+  workflows, the trial's own (which the pull request under test may have changed), would start
+  without anyone approving them. So the trials, their fork and their check pull requests are a
+  second account's, which only reads the repository: a workflow of the trial's own that a pull
+  request starts waits for a person's approval, as any reader's fork's does, while pr.yml
+  (`pull_request_target`, main's copy) runs as it does for any pull request. The queue's
+  account (write) only reads, sets statuses, comments and cancels scheduled merges.
+
+## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
+
+- With `merge-queue` required, `apply_to_admins` and push off: a merging account's merge is
+  refused (405, "Not all required status checks successful"); Bruce's (repository owner, forge
+  administrator) plain merge is refused; his `force_merge` goes through (D3); his push is
+  refused, by the API (403) and by git ("pre-receive hook declined").
+- "Merge when checks succeed" (`merge_when_checks_succeed`) is accepted while the status is
+  missing (201), and `DELETE .../pulls/N/merge` cancels it (204). Once `merge-queue` is set to
+  `success`, the forge merges within seconds, as whoever asked.
+- The timeline needs a token with `read:issue`.
+
+## Rights
+
+The queue's account: write on each repository it queues (the least that sets a status; it
+merges nothing itself). Its token: `write:repository` and `write:issue` (comments, cancelling a
+scheduled merge, telling Bruce).
+
+The trials account: read on each repository, and its own fork of each (Actions off), where it
+pushes trial branches and from which it opens the check pull requests. Its token:
+`write:repository` (its fork's branches, and pull requests).

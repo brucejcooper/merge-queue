@@ -1,0 +1,498 @@
+package queue
+
+// The queue against a real Forgejo (the same release as the real forge), with made-up
+// accounts: AAE's throwaway forge (its tests/local/cmd/forge), whose JSON (url, tokens,
+// passwords) is named by MQ_FORGE_JSON. Skipped without it. Actions are off there, so the
+// repository's check is stood in for: a trial whose tree holds FAIL fails, one holding SILENT
+// gives no result, anything else passes; set by bruce as "pr / check (pull_request_target)".
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math/rand"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"git.8bitcloud.com/bruce/merge-queue/internal/forge"
+	"git.8bitcloud.com/bruce/merge-queue/internal/gitx"
+)
+
+const checkCtx = "pr / check (pull_request_target)"
+
+type fx struct {
+	t      *testing.T
+	url    string
+	tok    map[string]string
+	repo   string // bruce/<name>
+	name   string
+	as     map[string]*forge.Forgejo
+	q      *Queue
+	file   string
+	silent map[string]bool
+}
+
+func newFx(t *testing.T) *fx {
+	path := os.Getenv("MQ_FORGE_JSON")
+	if path == "" {
+		t.Skip("MQ_FORGE_JSON not set: no throwaway forge")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j struct {
+		URL    string            `json:"url"`
+		Tokens map[string]string `json:"tokens"`
+	}
+	json.Unmarshal(b, &j)
+	x := &fx{t: t, url: j.URL, tok: j.Tokens, as: map[string]*forge.Forgejo{}}
+	for u, tk := range j.Tokens {
+		x.as[u] = &forge.Forgejo{URL: j.URL, Token: tk}
+	}
+	x.name = fmt.Sprintf("mq%d", rand.Intn(1e9))
+	x.repo = "bruce/" + x.name
+	x.raw("bruce", "POST", "/user/repos", map[string]any{"name": x.name, "auto_init": true, "default_branch": "main", "readme": "Default"}, nil)
+	for u, perm := range map[string]string{"aae-dev": "read", "aae-review": "read", "aae-merge": "write", "ann": "write"} {
+		x.raw("bruce", "PUT", "/repos/"+x.repo+"/collaborators/"+u, map[string]string{"permission": perm}, nil)
+	}
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branch_protections", map[string]any{
+		"rule_name": "main", "enable_push": false, "required_approvals": 1, "enable_approvals_whitelist": true,
+		"approvals_whitelist_username": []string{"aae-review", "ann"}, "dismiss_stale_approvals": true,
+		"enable_merge_whitelist": true, "merge_whitelist_usernames": []string{"aae-merge", "ann", "bruce"},
+		"enable_status_check": true, "status_check_contexts": []string{"merge-queue"}, "apply_to_admins": true}, nil)
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/forks", map[string]any{}, nil)
+	x.raw(trials, "POST", "/repos/"+x.repo+"/forks", map[string]any{}, nil)
+	x.file = t.TempDir() + "/state.json"
+	x.q = x.queue(t.TempDir())
+	return x
+}
+
+// trials is the account whose fork holds the trials and whose check pull requests they are: one
+// that only reads the repository (design.md D7). The queue's own account, aae-merge, writes.
+const trials = "aae-review"
+
+func (x *fx) queue(cache string) *Queue {
+	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx}, Approvers: []string{"aae-review", "ann"},
+		Approvals: 1, AtOnce: 2, Timeout: 4 * time.Second, Context: "merge-queue", Tell: "bruce"}
+	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
+		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
+	q := &Queue{C: c, F: x.as["aae-merge"], T: x.as[trials], G: g, File: x.file, Log: testLogger(x.t)}
+	if err := q.Load(); err != nil {
+		x.t.Fatal(err)
+	}
+	return q
+}
+
+func (x *fx) raw(who, method, path string, in, out any) {
+	x.t.Helper()
+	f := x.as[who]
+	if err := f.Raw(context.Background(), method, path, in, out); err != nil {
+		x.t.Fatalf("%s %s %s: %v", who, method, path, err)
+	}
+}
+
+// pr opens a pull request from aae-dev's fork that writes files, approved by the reviewer and
+// asked to merge by ann (who stands for Bruce).
+func (x *fx) pr(branch string, files map[string]string, schedule bool) int64 {
+	x.t.Helper()
+	first := true
+	for name, content := range files {
+		body := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(content)), "message": "add " + name}
+		if first {
+			body["branch"], body["new_branch"] = "main", branch
+		} else {
+			body["branch"] = branch
+		}
+		first = false
+		x.raw("aae-dev", "POST", "/repos/aae-dev/"+x.name+"/contents/"+name, body, nil)
+	}
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:" + branch, "base": "main", "title": branch}, &p)
+	x.raw("aae-review", "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, p.Number), map[string]string{"event": "APPROVED", "body": "ok"}, nil)
+	if schedule {
+		x.schedule(p.Number)
+	}
+	return p.Number
+}
+
+func (x *fx) schedule(n int64) {
+	x.t.Helper()
+	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
+	x.raw("ann", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+}
+
+// ci stands in for the repository's check on each open check pull request.
+func (x *fx) ci() {
+	ctx := context.Background()
+	ps, err := x.as["bruce"].OpenPulls(ctx, x.repo, "main")
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	for _, p := range ps {
+		if !strings.HasPrefix(p.Title, "merge-queue check of") {
+			continue
+		}
+		st, _ := x.as["bruce"].Statuses(ctx, x.repo, p.Head)
+		if _, done := st[checkCtx]; done {
+			continue
+		}
+		state := "success"
+		if x.has(p.Head, "SILENT") {
+			continue
+		}
+		if x.has(p.Head, "FAIL") {
+			state = "failure"
+		}
+		if err := x.as["bruce"].SetStatus(ctx, x.repo, p.Head, forge.Status{Context: checkCtx, State: state, Description: "stand-in"}); err != nil && forge.Code(err) != http.StatusNotFound {
+			x.t.Fatal(err) // not found: its branch was pushed again meanwhile
+		}
+	}
+}
+
+func (x *fx) has(sha, name string) bool {
+	err := x.as["bruce"].Raw(context.Background(), "GET", fmt.Sprintf("/repos/%s/contents/%s?ref=%s", x.repo, name, sha), nil, nil)
+	return err == nil
+}
+
+// until ticks the queue, the stand-in check between, until cond holds.
+func (x *fx) until(what string, cond func() bool) {
+	x.t.Helper()
+	for end := time.Now().Add(90 * time.Second); time.Now().Before(end); {
+		if err := x.q.Tick(context.Background()); err != nil {
+			x.t.Logf("tick: %v", err)
+		}
+		if cond() {
+			return
+		}
+		x.ci()
+		time.Sleep(time.Second)
+	}
+	s, _ := x.q.Snapshot()
+	x.t.Fatalf("never: %s; queue %+v", what, s)
+}
+
+func (x *fx) pull(n int64) forge.Pull {
+	p, err := x.as["bruce"].Pull(context.Background(), x.repo, n)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return p
+}
+
+func (x *fx) gone(n int64) (Gone, bool) {
+	s, _ := x.q.Snapshot()
+	for i := len(s.Gone) - 1; i >= 0; i-- {
+		if s.Gone[i].Number == n {
+			return s.Gone[i], true
+		}
+	}
+	return Gone{}, false
+}
+
+func (x *fx) entry(n int64) (Entry, bool) {
+	s, _ := x.q.Snapshot()
+	for _, e := range s.Entries {
+		if e.Number == n {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+func (x *fx) comments(n int64) string {
+	var cs []struct {
+		Body string `json:"body"`
+	}
+	x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/issues/%d/comments", x.repo, n), nil, &cs)
+	var all []string
+	for _, c := range cs {
+		all = append(all, c.Body)
+	}
+	return strings.Join(all, "\n---\n")
+}
+
+type tlog struct{ t *testing.T }
+
+func (l tlog) Write(b []byte) (int, error) { l.t.Log(strings.TrimSpace(string(b))); return len(b), nil }
+
+func testLogger(t *testing.T) *log.Logger { return log.New(tlog{t}, "", 0) }
+
+var _ = http.StatusOK
+
+func TestOneMergesByItselfWithTheCheckedTree(t *testing.T) {
+	x := newFx(t)
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a merged", func() bool { return x.pull(a).Merged })
+	x.until("#a seen merged", func() bool { _, ok := x.gone(a); return ok })
+	g, _ := x.gone(a)
+	p := x.pull(a)
+	if g.Result != "merged" || g.Merge != p.MergeCommit {
+		t.Fatalf("gone %+v, pull %+v", g, p)
+	}
+	s, _ := x.q.Snapshot()
+	if s.Main != p.MergeCommit {
+		t.Fatalf("the queue is on %s, not the merge %s (its tree differed?)", s.Main, p.MergeCommit)
+	}
+	if !strings.Contains(x.comments(a), "Merged by the merge queue") {
+		t.Fatalf("no word of it on the pull request: %s", x.comments(a))
+	}
+	// Its check was a pull request of the trials' account, which only reads the repository.
+	var ps []struct {
+		Title string `json:"title"`
+		User  struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/pulls?state=all&limit=50", nil, &ps)
+	var perm struct {
+		Permission string `json:"permission"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/collaborators/"+trials+"/permission", nil, &perm)
+	seen := false
+	for _, c := range ps {
+		if strings.HasPrefix(c.Title, fmt.Sprintf("merge-queue check of #%d", a)) {
+			seen = true
+			if c.User.Login != trials || perm.Permission != "read" {
+				t.Fatalf("the check's pull request is %s's (%s on the repository), not a reader's", c.User.Login, perm.Permission)
+			}
+		}
+	}
+	if !seen {
+		t.Fatalf("no check pull request: %+v", ps)
+	}
+}
+
+func TestOneThatFailsLeavesWithTheOutput(t *testing.T) {
+	x := newFx(t)
+	f := x.pr("f", map[string]string{"FAIL": "x\n"}, true)
+	x.until("#f gone", func() bool { _, ok := x.gone(f); return ok })
+	if g, _ := x.gone(f); g.Result != "failed" {
+		t.Fatalf("%+v", g)
+	}
+	st, _ := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(f).Head)
+	if st["merge-queue"].State != "failure" || x.pull(f).Merged {
+		t.Fatalf("status %+v, merged %v", st["merge-queue"], x.pull(f).Merged)
+	}
+	if on, _, _, _ := x.as["bruce"].Scheduled(context.Background(), x.repo, f); on {
+		t.Fatal("its merge is still scheduled")
+	}
+	if !strings.Contains(x.comments(f), "Left the merge queue: its check failed") {
+		t.Fatalf("comments: %s", x.comments(f))
+	}
+	// It doesn't come back by itself, but does when asked again.
+	x.q.Tick(context.Background())
+	if _, in := x.entry(f); in {
+		t.Fatal("it joined again without being asked")
+	}
+	x.schedule(f)
+	x.q.Tick(context.Background())
+	if _, in := x.entry(f); !in {
+		t.Fatal("asked again, it didn't join")
+	}
+}
+
+func TestTwoAtOnceBothGoInEachByItself(t *testing.T) {
+	x := newFx(t)
+	b := x.pr("b", map[string]string{"b.txt": "b\n"}, true)
+	c := x.pr("c", map[string]string{"c.txt": "c\n"}, true)
+	x.until("both checked at once", func() bool {
+		eb, ok1 := x.entry(b)
+		ec, ok2 := x.entry(c)
+		return ok1 && ok2 && eb.Trial != "" && ec.Trial != ""
+	})
+	ec, _ := x.entry(c)
+	x.until("both merged", func() bool { return x.pull(b).Merged && x.pull(c).Merged })
+	x.until("both seen", func() bool { _, ok := x.gone(c); return ok })
+	pb, pc := x.pull(b), x.pull(c)
+	if pb.MergeCommit == pc.MergeCommit {
+		t.Fatal("one merge stands for both")
+	}
+	gb, _ := x.gone(b)
+	gc, _ := x.gone(c)
+	if !gb.At.Before(gc.At) && !gb.At.Equal(gc.At) {
+		t.Fatalf("#%d went in before #%d ahead of it", c, b)
+	}
+	// c's check was of b's trial with c: not made again when b went in.
+	var cs []string
+	s, _ := x.q.Snapshot()
+	for _, g := range s.Gone {
+		cs = append(cs, fmt.Sprint(g.Number, g.Result))
+	}
+	if gc.Result != "merged" || ec.OnTree == "" {
+		t.Fatalf("%v %+v", cs, ec)
+	}
+}
+
+func TestTheFirstFailsWhileTheSecondIsChecked(t *testing.T) {
+	x := newFx(t)
+	d := x.pr("d", map[string]string{"FAIL": "d\n"}, true)
+	e := x.pr("e", map[string]string{"e.txt": "e\n"}, true)
+	x.until("e checked with d in", func() bool { ee, ok := x.entry(e); _, dg := x.gone(d); return ok && ee.Trial != "" && !dg })
+	first, _ := x.entry(e)
+	x.until("e merged", func() bool { return x.pull(e).Merged })
+	if x.pull(d).Merged {
+		t.Fatal("d merged")
+	}
+	x.until("e seen merged", func() bool { _, ok := x.gone(e); return ok })
+	if x.has(x.pull(e).MergeCommit, "FAIL") {
+		t.Fatal("d's change went in with e")
+	}
+	_ = first
+}
+
+func TestAConflictLeaves(t *testing.T) {
+	x := newFx(t)
+	g := x.pr("g", map[string]string{"same.txt": "g\n"}, true)
+	h := x.pr("h", map[string]string{"same.txt": "h\n"}, true)
+	x.until("h gone", func() bool { _, ok := x.gone(h); return ok })
+	if gh, _ := x.gone(h); gh.Result != "conflict" {
+		t.Fatalf("%+v", gh)
+	}
+	x.until("g merged", func() bool { return x.pull(g).Merged })
+}
+
+func TestACheckThatNeverReportsIsRunOnceMoreThenFails(t *testing.T) {
+	x := newFx(t)
+	s := x.pr("s", map[string]string{"SILENT": "s\n"}, true)
+	x.until("retried", func() bool { e, ok := x.entry(s); return ok && e.Retried })
+	x.until("gone", func() bool { _, ok := x.gone(s); return ok })
+	if g, _ := x.gone(s); g.Result != "failed" || !strings.Contains(g.Why, "no result") {
+		t.Fatalf("%+v", g)
+	}
+}
+
+func TestARestartGoesOnWhereItWas(t *testing.T) {
+	x := newFx(t)
+	r1 := x.pr("r1", map[string]string{"r1.txt": "1\n"}, true)
+	r2 := x.pr("r2", map[string]string{"r2.txt": "2\n"}, true)
+	x.until("checking", func() bool { e, ok := x.entry(r2); return ok && e.Trial != "" })
+	before, _ := x.q.Snapshot()
+	x.q = x.queue(x.t.TempDir()) // a new process, its git cache gone too
+	after, _ := x.q.Snapshot()
+	if len(after.Entries) != len(before.Entries) || after.Entries[0].Number != before.Entries[0].Number {
+		t.Fatalf("lost: %+v vs %+v", after.Entries, before.Entries)
+	}
+	x.until("both merged", func() bool { return x.pull(r1).Merged && x.pull(r2).Merged })
+}
+
+func TestAMergePastTheQueueIsSaidAndTheChecksStartAgain(t *testing.T) {
+	x := newFx(t)
+	k := x.pr("k", map[string]string{"k.txt": "k\n"}, true)
+	o := x.pr("o", map[string]string{"o.txt": "o\n"}, false)
+	x.until("k checking", func() bool { e, ok := x.entry(k); return ok && e.Trial != "" })
+	// bruce, an administrator of the forge, merges o past the rule (force_merge).
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, o), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	x.until("k merged, on the new main", func() bool { return x.pull(k).Merged })
+	if !x.has(x.pull(k).MergeCommit, "o.txt") {
+		t.Fatal("k merged on the old main")
+	}
+	var is []struct {
+		Title string `json:"title"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/issues?state=open&type=issues", nil, &is)
+	if len(is) == 0 || !strings.Contains(is[0].Title, "moved outside the queue") {
+		t.Fatalf("nobody told: %+v", is)
+	}
+}
+
+// lostReply is a forge that opens the check's pull request, once, and loses the reply.
+type lostReply struct {
+	*forge.Forgejo
+	lost bool
+}
+
+func (l *lostReply) OpenPull(ctx context.Context, repo, head, base, title, body string) (int64, error) {
+	n, err := l.Forgejo.OpenPull(ctx, repo, head, base, title, body)
+	if err == nil && !l.lost {
+		l.lost = true
+		return 0, fmt.Errorf("the reply was lost (it opened #%d)", n)
+	}
+	return n, err
+}
+
+// The forge opened a check's pull request and the reply was lost: the next look takes that one
+// (409, already open) and goes on, and the pull request merges.
+func TestALostReplyToOpeningTheCheckIsTakenUp(t *testing.T) {
+	x := newFx(t)
+	lr := &lostReply{Forgejo: x.as[trials]}
+	x.q.T = lr
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a merged", func() bool { return x.pull(a).Merged })
+	if !lr.lost {
+		t.Fatal("no reply was lost")
+	}
+}
+
+// A change of the branch's protection is said to Bruce, by an issue; the first look at a rule as
+// it should be says nothing.
+func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
+	x := newFx(t)
+	issues := func() []string {
+		var is []struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}
+		x.raw("bruce", "GET", "/repos/"+x.repo+"/issues?state=open&type=issues", nil, &is)
+		var out []string
+		for _, i := range is {
+			out = append(out, i.Title+": "+i.Body)
+		}
+		return out
+	}
+	x.q.Tick(context.Background())
+	if is := issues(); len(is) != 0 {
+		t.Fatalf("told of a rule as it should be: %v", is)
+	}
+	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", map[string]any{"enable_status_check": false, "status_check_contexts": []string{}}, nil)
+	x.until("told", func() bool { return len(issues()) > 0 })
+	is := issues()
+	if !strings.Contains(is[0], "protection of main changed") || !strings.Contains(is[0], "doesn't require the queue's status") || !strings.Contains(is[0], "@bruce") {
+		t.Fatalf("%v", is)
+	}
+	x.q.Tick(context.Background())
+	if n := len(issues()); n != 1 {
+		t.Fatalf("told %d times", n)
+	}
+}
+
+// unreadable is a forge that can't say anything of one pull request's schedule.
+type unreadable struct {
+	Forge
+	n int64
+}
+
+func (u *unreadable) Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error) {
+	if n == u.n {
+		return false, "", time.Time{}, fmt.Errorf("500 the forge can't say")
+	}
+	return u.Forge.Scheduled(ctx, repo, n)
+}
+
+// One in the queue that can't be read is left as it is for the look, and the one ahead of it
+// still merges; one the forge no longer has leaves, and the one behind it merges.
+func TestOneThatCantBeReadDoesntStopTheOthers(t *testing.T) {
+	x := newFx(t)
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	b := x.pr("b", map[string]string{"b.txt": "b\n", "SILENT": "x\n"}, true)
+	c := x.pr("c", map[string]string{"c.txt": "c\n"}, true)
+	x.until("all three in", func() bool { _, ok := x.entry(c); return ok })
+	x.q.F = &unreadable{Forge: x.as["aae-merge"], n: b}
+	x.until("#a merged, #b unreadable", func() bool { return x.pull(a).Merged })
+	if _, ok := x.entry(b); !ok {
+		t.Fatal("#b, which couldn't be read, was taken out")
+	}
+	x.q.F = x.as["aae-merge"]
+	x.raw("bruce", "DELETE", fmt.Sprintf("/repos/%s/issues/%d", x.repo, b), nil, nil)
+	x.until("#c merged", func() bool { return x.pull(c).Merged })
+	if g, ok := x.gone(b); !ok || !strings.Contains(g.Why, "gone from the forge") {
+		t.Fatalf("#b: %+v", g)
+	}
+}
