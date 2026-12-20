@@ -67,18 +67,22 @@ func newFx(t *testing.T) *fx {
 		"enable_merge_whitelist": true, "merge_whitelist_usernames": []string{"aae-merge", "ann", "bruce"},
 		"enable_status_check": true, "status_check_contexts": []string{"merge-queue"}, "apply_to_admins": true}, nil)
 	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/forks", map[string]any{}, nil)
-	x.raw("aae-merge", "POST", "/repos/"+x.repo+"/forks", map[string]any{}, nil)
+	x.raw(trials, "POST", "/repos/"+x.repo+"/forks", map[string]any{}, nil)
 	x.file = t.TempDir() + "/state.json"
 	x.q = x.queue(t.TempDir())
 	return x
 }
 
+// trials is the account whose fork holds the trials and whose check pull requests they are: one
+// that only reads the repository (design.md D7). The queue's own account, aae-merge, writes.
+const trials = "aae-review"
+
 func (x *fx) queue(cache string) *Queue {
-	c := Config{Repo: x.repo, Branch: "main", ForkOwner: "aae-merge", Checks: []string{checkCtx}, Approvers: []string{"aae-review", "ann"},
+	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx}, Approvers: []string{"aae-review", "ann"},
 		Approvals: 1, AtOnce: 2, Timeout: 4 * time.Second, Context: "merge-queue", Tell: "bruce"}
-	g := &gitx.Git{Dir: cache, Token: x.tok["aae-merge"], Name: "merge-queue", Email: "mq@localhost",
-		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/aae-merge/" + x.name + ".git"}
-	q := &Queue{C: c, F: x.as["aae-merge"], G: g, File: x.file, Log: testLogger(x.t)}
+	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
+		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
+	q := &Queue{C: c, F: x.as["aae-merge"], T: x.as[trials], G: g, File: x.file, Log: testLogger(x.t)}
 	if err := q.Load(); err != nil {
 		x.t.Fatal(err)
 	}
@@ -240,6 +244,30 @@ func TestOneMergesByItselfWithTheCheckedTree(t *testing.T) {
 	if !strings.Contains(x.comments(a), "Merged by the merge queue") {
 		t.Fatalf("no word of it on the pull request: %s", x.comments(a))
 	}
+	// Its check was a pull request of the trials' account, which only reads the repository.
+	var ps []struct {
+		Title string `json:"title"`
+		User  struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/pulls?state=all&limit=50", nil, &ps)
+	var perm struct {
+		Permission string `json:"permission"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/collaborators/"+trials+"/permission", nil, &perm)
+	seen := false
+	for _, c := range ps {
+		if strings.HasPrefix(c.Title, fmt.Sprintf("merge-queue check of #%d", a)) {
+			seen = true
+			if c.User.Login != trials || perm.Permission != "read" {
+				t.Fatalf("the check's pull request is %s's (%s on the repository), not a reader's", c.User.Login, perm.Permission)
+			}
+		}
+	}
+	if !seen {
+		t.Fatalf("no check pull request: %+v", ps)
+	}
 }
 
 func TestOneThatFailsLeavesWithTheOutput(t *testing.T) {
@@ -372,5 +400,65 @@ func TestAMergePastTheQueueIsSaidAndTheChecksStartAgain(t *testing.T) {
 	x.raw("bruce", "GET", "/repos/"+x.repo+"/issues?state=open&type=issues", nil, &is)
 	if len(is) == 0 || !strings.Contains(is[0].Title, "moved outside the queue") {
 		t.Fatalf("nobody told: %+v", is)
+	}
+}
+
+// lostReply is a forge that opens the check's pull request, once, and loses the reply.
+type lostReply struct {
+	*forge.Forgejo
+	lost bool
+}
+
+func (l *lostReply) OpenPull(ctx context.Context, repo, head, base, title, body string) (int64, error) {
+	n, err := l.Forgejo.OpenPull(ctx, repo, head, base, title, body)
+	if err == nil && !l.lost {
+		l.lost = true
+		return 0, fmt.Errorf("the reply was lost (it opened #%d)", n)
+	}
+	return n, err
+}
+
+// The forge opened a check's pull request and the reply was lost: the next look takes that one
+// (409, already open) and goes on, and the pull request merges.
+func TestALostReplyToOpeningTheCheckIsTakenUp(t *testing.T) {
+	x := newFx(t)
+	lr := &lostReply{Forgejo: x.as[trials]}
+	x.q.T = lr
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a merged", func() bool { return x.pull(a).Merged })
+	if !lr.lost {
+		t.Fatal("no reply was lost")
+	}
+}
+
+// A change of the branch's protection is said to Bruce, by an issue; the first look at a rule as
+// it should be says nothing.
+func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
+	x := newFx(t)
+	issues := func() []string {
+		var is []struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}
+		x.raw("bruce", "GET", "/repos/"+x.repo+"/issues?state=open&type=issues", nil, &is)
+		var out []string
+		for _, i := range is {
+			out = append(out, i.Title+": "+i.Body)
+		}
+		return out
+	}
+	x.q.Tick(context.Background())
+	if is := issues(); len(is) != 0 {
+		t.Fatalf("told of a rule as it should be: %v", is)
+	}
+	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", map[string]any{"enable_status_check": false, "status_check_contexts": []string{}}, nil)
+	x.until("told", func() bool { return len(issues()) > 0 })
+	is := issues()
+	if !strings.Contains(is[0], "protection of main changed") || !strings.Contains(is[0], "doesn't require the queue's status") || !strings.Contains(is[0], "@bruce") {
+		t.Fatalf("%v", is)
+	}
+	x.q.Tick(context.Background())
+	if n := len(issues()); n != 1 {
+		t.Fatalf("told %d times", n)
 	}
 }

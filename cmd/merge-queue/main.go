@@ -26,17 +26,21 @@ import (
 )
 
 type config struct {
-	Forge     string         `json:"forge"`      // https://git.example.org
-	TokenFile string         `json:"token_file"` // the queue account's token
-	Account   string         `json:"account"`    // the queue account (its fork holds the trials)
-	Email     string         `json:"email"`
-	Listen    string         `json:"listen"`
-	State     string         `json:"state"` // where each queue is kept
-	Cache     string         `json:"cache"` // git's repositories
-	Every     string         `json:"every"` // how often the forge is looked at: 30s
-	Timeout   string         `json:"timeout"`
-	Page      string         `json:"page"`
-	Queues    []queue.Config `json:"queues"`
+	Forge     string `json:"forge"`      // https://git.example.org
+	TokenFile string `json:"token_file"` // the queue account's token
+	Account   string `json:"account"`    // the queue account: write on each repository, for its status
+	// The trials' account, which only reads each repository: its fork holds the trials, and their
+	// check pull requests are its own (design.md D7). Empty: the queue account (not for a real forge).
+	TrialsAccount   string         `json:"trials_account"`
+	TrialsTokenFile string         `json:"trials_token_file"`
+	Email           string         `json:"email"`
+	Listen          string         `json:"listen"`
+	State           string         `json:"state"` // where each queue is kept
+	Cache           string         `json:"cache"` // git's repositories
+	Every           string         `json:"every"` // how often the forge is looked at: 30s
+	Timeout         string         `json:"timeout"`
+	Page            string         `json:"page"`
+	Queues          []queue.Config `json:"queues"`
 }
 
 func main() {
@@ -67,19 +71,32 @@ func main() {
 		log.Fatalf("timeout: %v", err)
 	}
 	f := &forge.Forgejo{URL: c.Forge, Token: token}
+	var tf *forge.Forgejo
+	trialsToken, trialsAccount := token, c.Account
+	if c.TrialsAccount != "" {
+		tt, err := os.ReadFile(c.TrialsTokenFile)
+		if err != nil {
+			log.Fatalf("the trials' token: %v", err)
+		}
+		trialsToken, trialsAccount = strings.TrimSpace(string(tt)), c.TrialsAccount
+		tf = &forge.Forgejo{URL: c.Forge, Token: trialsToken}
+	}
 	lg := log.New(os.Stderr, "", 0)
 	var qs web.Queues
 	for _, qc := range c.Queues {
 		qc.Timeout = timeout
 		qc.Context = def(qc.Context, "merge-queue")
 		qc.Branch = def(qc.Branch, "main")
-		qc.ForkOwner = def(qc.ForkOwner, c.Account)
+		qc.ForkOwner = def(qc.ForkOwner, trialsAccount)
 		qc.Page = def(qc.Page, c.Page)
 		name := strings.ReplaceAll(qc.Repo, "/", "_") + "_" + qc.Branch
 		_, repoName, _ := strings.Cut(qc.Repo, "/")
-		g := &gitx.Git{Dir: filepath.Join(c.Cache, name), Token: token, Name: c.Account, Email: def(c.Email, c.Account+"@localhost"),
+		g := &gitx.Git{Dir: filepath.Join(c.Cache, name), Token: trialsToken, Name: trialsAccount, Email: def(c.Email, trialsAccount+"@localhost"),
 			Base: strings.TrimRight(c.Forge, "/") + "/" + qc.Repo + ".git", Fork: strings.TrimRight(c.Forge, "/") + "/" + qc.ForkOwner + "/" + repoName + ".git"}
 		q := &queue.Queue{C: qc, F: f, G: g, File: filepath.Join(c.State, name+".json"), Log: lg}
+		if tf != nil {
+			q.T = tf
+		}
 		if err := q.Load(); err != nil {
 			log.Fatalf("%s: %v", qc.Repo, err)
 		}

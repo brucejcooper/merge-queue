@@ -22,6 +22,8 @@ boundary. The queue's page says where it is, and so does the pull request's `mer
   "forge": "https://git.8bitcloud.com",
   "token_file": "/var/lib/merge-queue/token",
   "account": "merge-queue",
+  "trials_account": "merge-queue-trials",
+  "trials_token_file": "/var/lib/merge-queue/trials-token",
   "listen": "0.0.0.0:8470",
   "state": "/var/lib/merge-queue/state",
   "cache": "/var/cache/merge-queue",
@@ -34,8 +36,9 @@ boundary. The queue's page says where it is, and so does the pull request's `mer
 ```
 
 The NixOS module (`nixosModules.default`, `services.merge-queue`) writes it and runs the
-service. The repository's own check must run on pull requests from the queue account's fork,
-which are where the trials are checked.
+service. `account` has write on each repository (it sets the status); `trials_account` only
+reads, and its fork holds the trials and their check pull requests (design.md D7). The
+repository's own check must run on pull requests from that fork.
 
 ## The override
 

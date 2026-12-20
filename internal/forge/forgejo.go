@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -250,8 +251,24 @@ func (f *Forgejo) Approved(ctx context.Context, repo string, n int64, head strin
 		Stale     bool   `json:"stale"`
 		Dismissed bool   `json:"dismissed"`
 	}
-	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=100", esc(repo), n), nil, &rs); err != nil {
-		return false, err
+	type review = struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		State     string `json:"state"`
+		Commit    string `json:"commit_id"`
+		Stale     bool   `json:"stale"`
+		Dismissed bool   `json:"dismissed"`
+	}
+	for page := 1; page <= 20; page++ { // a page holds 50 at most, whatever is asked
+		var one []review
+		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=50&page=%d", esc(repo), n, page), nil, &one); err != nil {
+			return false, err
+		}
+		rs = append(rs, one...)
+		if len(one) < 50 {
+			break
+		}
 	}
 	last := map[string]string{}
 	for _, r := range rs {
@@ -316,12 +333,64 @@ func (f *Forgejo) SetStatus(ctx context.Context, repo, sha string, s Status) err
 }
 
 // OpenPull opens a pull request from head ("owner:branch") into base.
+// One already open from that head into that base is the one asked for: the reply to an earlier
+// call may have been lost after the forge made it (409), and it is taken as it is.
 func (f *Forgejo) OpenPull(ctx context.Context, repo, head, base, title, body string) (int64, error) {
 	var a apiPull
-	if err := f.call(ctx, "POST", "/repos/"+esc(repo)+"/pulls", map[string]string{"head": head, "base": base, "title": title, "body": body}, &a); err != nil {
+	err := f.call(ctx, "POST", "/repos/"+esc(repo)+"/pulls", map[string]string{"head": head, "base": base, "title": title, "body": body}, &a)
+	if err == nil {
+		return a.Number, nil
+	}
+	if Code(err) != http.StatusConflict {
 		return 0, err
 	}
-	return a.Number, nil
+	owner, branch, _ := strings.Cut(head, ":")
+	for page := 1; page <= 20; page++ {
+		var ps []apiPull
+		if lerr := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls?state=open&limit=50&page=%d", esc(repo), page), nil, &ps); lerr != nil {
+			return 0, err
+		}
+		for _, p := range ps {
+			if p.Base.Ref == base && p.Head.Ref == branch && p.Head.Repo != nil && strings.HasPrefix(strings.ToLower(p.Head.Repo.FullName), strings.ToLower(owner)+"/") {
+				return p.Number, nil
+			}
+		}
+		if len(ps) < 50 {
+			break
+		}
+	}
+	return 0, err
+}
+
+// Rule is a branch's protection as a writer sees it (GET /branches/{branch}): the rest of it
+// (whom it applies to, who may push) is for the repository's administrators to read.
+type Rule struct {
+	Protected   bool     `json:"protected"`
+	StatusCheck bool     `json:"enable_status_check"`
+	Contexts    []string `json:"status_check_contexts"`
+	Approvals   int      `json:"required_approvals"`
+	CanPush     bool     `json:"user_can_push"` // the queue's account
+}
+
+// String is the rule in words, the same for the same rule.
+func (r Rule) String() string {
+	cs := slices.Clone(r.Contexts)
+	slices.Sort(cs)
+	checks := "no check required"
+	if r.StatusCheck {
+		checks = "requires " + strings.Join(cs, ", ")
+	}
+	if !r.Protected {
+		return "not protected"
+	}
+	return fmt.Sprintf("protected, %s, %d approvals, the queue's account may push: %v", checks, r.Approvals, r.CanPush)
+}
+
+// Rule reads a branch's protection.
+func (f *Forgejo) Rule(ctx context.Context, repo, branch string) (Rule, error) {
+	var r Rule
+	err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/branches/%s", esc(repo), url.PathEscape(branch)), nil, &r)
+	return r, err
 }
 
 // ClosePull closes a pull request.

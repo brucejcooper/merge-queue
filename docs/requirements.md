@@ -41,4 +41,5 @@ inside a batch could not be traced to its own merge.
 - **REQ-10 Exceptions are deliberate and seen.** The only way round is an override: for one
   named pull request, with a reason, by whoever may give it, logged on the pull request where
   Bruce sees it. A change to the branch's protection, or a commit on the branch the queue didn't
-  let in, by anyone, is noticed and told to Bruce.
+  let in, by anyone, is noticed and told to Bruce. (What a writer can read of the protection the
+  queue watches; whom it applies to and who may push, the owner's reconcile keeps: design.md step 8.)

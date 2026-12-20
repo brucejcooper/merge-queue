@@ -22,9 +22,10 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
 4. **Trials.** For each of the first `at_once` (2) without one: the trial of the one ahead (or
    the branch), with this one merged in (`git merge-tree`, then a merge commit whose parents
    are those two, as the forge's own merge makes), pushed to `mq/<branch>/<number>` in the
-   queue account's fork. A conflict takes it out, said on it. The first push opens a pull
+   trials account's fork (D7). A conflict takes it out, said on it. The first push opens a pull
    request from that branch into the branch: **the check pull request**, titled
-   "merge-queue check of #N (never merged)". Later trials are pushed to the same branch, so
+   "merge-queue check of #N (never merged)", the trials account's own. If the forge made it
+   and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
    the repository's check (pr.yml's `concurrency`) ends the one before.
 5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`) is
    `success` on its commit. A failure takes that one out: status `failure` on its head, its
@@ -38,6 +39,16 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
 7. **Merged.** Its merge commit's tree is compared with its trial's. The same: the branch is
    what was checked, and those behind stand as they were made (no check again). Not the same:
    they are made again on the branch. A comment on it says what it was checked as, and where.
+
+Each step goes on whatever the one before met: a trial that can't be made now doesn't keep a
+passed front from its merge.
+
+8. **The rule.** Each look reads the branch's protection as a writer may (`GET
+   /branches/<branch>`: protected, the checks it requires, the approvals, whether the queue's
+   account may push). A change, or a rule that doesn't require `merge-queue`, is said to
+   `tell` by an issue, once for each. Whom the rule applies to and who may push only the
+   repository's administrators can read: the owner's reconcile (the homelab's) keeps those,
+   puts them back and says so.
 
 The others get a `pending` `merge-queue` status that says where they are. The page (`/`, and
 `/status.json` for AAE's page) shows each queue in order, what each is doing, and the last 20
@@ -84,6 +95,14 @@ that left, with why.
   commits has the same tree, and the comparison in step 7 holds unless the branch moved.
 - **D6 Kept on disk, re-read on start.** The queue's order, trials and check pull requests are a
   JSON file; a trial lost from git's cache is made again. A restart goes on where it was.
+- **D7 Two accounts: one writes the status, one opens the checks.** The status needs write on the
+  repository. A pull request from a writer's fork is trusted by the forge: its `pull_request`
+  workflows, the trial's own (which the pull request under test may have changed), would start
+  without anyone approving them. So the trials, their fork and their check pull requests are a
+  second account's, which only reads the repository: a workflow of the trial's own that a pull
+  request starts waits for a person's approval, as any reader's fork's does, while pr.yml
+  (`pull_request_target`, main's copy) runs as it does for any pull request. The queue's
+  account (write) only reads, sets statuses, comments and cancels scheduled merges.
 
 ## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
 
@@ -99,5 +118,9 @@ that left, with why.
 ## Rights
 
 The queue's account: write on each repository it queues (the least that sets a status; it
-merges nothing itself), and its own fork of each, where it pushes trial branches. Its token:
-`write:repository` and `write:issue` (comments, cancelling a scheduled merge, telling Bruce).
+merges nothing itself). Its token: `write:repository` and `write:issue` (comments, cancelling a
+scheduled merge, telling Bruce).
+
+The trials account: read on each repository, and its own fork of each (Actions off), where it
+pushes trial branches and from which it opens the check pull requests. Its token:
+`write:repository` (its fork's branches, and pull requests).

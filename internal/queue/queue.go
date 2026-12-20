@@ -5,6 +5,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -34,6 +35,7 @@ type Forge interface {
 	CancelMerge(ctx context.Context, repo string, n int64) error
 	OpenIssue(ctx context.Context, repo, title, body string) error
 	FailureLog(ctx context.Context, repo, sha string) string
+	Rule(ctx context.Context, repo, branch string) (forge.Rule, error)
 }
 
 // Git is what the queue asks of git (gitx.Git).
@@ -102,6 +104,7 @@ type State struct {
 	Gone     []Gone               `json:"gone"`
 	Failed   map[string]time.Time `json:"failed,omitempty"` // number@head: when it failed; it joins again only when asked again after
 	Told     map[string]bool      `json:"told,omitempty"`   // what Bruce was told of, once each
+	Rule     string               `json:"rule,omitempty"`   // the branch's protection, as last seen (forge.Rule.String)
 }
 
 const goneKept = 50
@@ -111,8 +114,12 @@ var releaseWait = 15 * time.Minute
 
 // Queue is one branch's.
 type Queue struct {
-	C     Config
-	F     Forge
+	C Config
+	F Forge // the queue's account: reads, and writes its status, comments and cancels (write on the repository)
+	// T opens, closes and reopens the trials' check pull requests, from its own fork, into which G
+	// pushes them: an account that only reads the repository (D7), so a trial's own workflows
+	// that a pull request starts wait for a person's approval, as any fork's do. nil: F.
+	T     Forge
 	G     Git
 	File  string
 	Now   func() time.Time
@@ -120,6 +127,14 @@ type Queue struct {
 	mu    sync.Mutex
 	s     State
 	errAt string
+}
+
+// trials is the account the check pull requests are the trials' own.
+func (q *Queue) trialsForge() Forge {
+	if q.T != nil {
+		return q.T
+	}
+	return q.F
 }
 
 // Load reads the kept state, if any.
@@ -301,15 +316,61 @@ func (q *Queue) tick(ctx context.Context) error {
 		q.logf("#%d joined, asked by %s", j.p.Number, j.by)
 	}
 
-	if err := q.trials(ctx); err != nil {
-		return err
-	}
-	if err := q.checks(ctx); err != nil {
-		return err
-	}
+	// Each step goes on whatever the one before met: a trial that can't be made now doesn't keep
+	// a passed front from its merge, nor a check from being read (REQ-7).
+	terr := q.trials(ctx)
+	cerr := q.checks(ctx)
 	q.release(ctx)
 	q.tellPlaces(ctx)
-	return nil
+	q.watchRule(ctx)
+	return errors.Join(terr, cerr)
+}
+
+// watchRule reads the branch's protection, as far as the queue's account may (a writer sees
+// whether it is protected, which checks it requires and how many approvals; not whom it
+// applies to, nor who may push: the homelab's reconcile, with the owner's rights, keeps those).
+// A change of it is said to Bruce, once for each; so is a rule that doesn't require the
+// queue's status, which lets merges past the queue (REQ-10).
+func (q *Queue) watchRule(ctx context.Context) {
+	r, err := q.F.Rule(ctx, q.C.Repo, q.C.Branch)
+	if err != nil {
+		q.logf("the protection of %s can't be read: %v", q.C.Branch, err)
+		return
+	}
+	now := r.String()
+	was := q.s.Rule
+	q.s.Rule = now
+	if was == now {
+		return
+	}
+	weak := ""
+	if !r.Protected || !r.StatusCheck || !slices.Contains(r.Contexts, q.C.Context) {
+		weak = fmt.Sprintf(" It doesn't require the queue's status (%s): a merge can go past the queue.", q.C.Context)
+	}
+	if was == "" && weak == "" {
+		return // the first look, and as it should be
+	}
+	what := fmt.Sprintf("The protection of %s of %s is now: %s.", q.C.Branch, q.C.Repo, now)
+	if was != "" {
+		what = fmt.Sprintf("The protection of %s of %s changed, from: %s; to: %s.", q.C.Branch, q.C.Repo, was, now)
+	}
+	key := "rule@" + now
+	if q.s.Told[key] {
+		return
+	}
+	if q.s.Told == nil {
+		q.s.Told = map[string]bool{}
+	}
+	q.s.Told[key] = true
+	who := ""
+	if q.C.Tell != "" {
+		who = "@" + q.C.Tell + " "
+	}
+	q.logf("%s%s", what, weak)
+	if err := q.F.OpenIssue(ctx, q.C.Repo, fmt.Sprintf("merge-queue: the protection of %s changed", q.C.Branch),
+		who+what+weak+" If that wasn't meant, see who changed it (the repository's settings) and put it back."); err != nil {
+		q.logf("can't tell of it: %v", err)
+	}
 }
 
 // stands: why the entry no longer stands as it joined, or "".
@@ -373,7 +434,7 @@ func (q *Queue) leave(ctx context.Context, i int, g Gone) {
 
 func (q *Queue) endCheck(ctx context.Context, e Entry) {
 	if e.Check != 0 {
-		if err := q.F.ClosePull(ctx, q.C.Repo, e.Check); err != nil {
+		if err := q.trialsForge().ClosePull(ctx, q.C.Repo, e.Check); err != nil {
 			q.logf("#%d's check #%d can't be closed: %v", e.Number, e.Check, err)
 		}
 	}
@@ -514,7 +575,7 @@ func (q *Queue) trials(ctx context.Context) error {
 			return err
 		}
 		if e.Check == 0 {
-			n, err := q.F.OpenPull(ctx, c.Repo, c.ForkOwner+":"+q.branchOf(e.Number), c.Branch,
+			n, err := q.trialsForge().OpenPull(ctx, c.Repo, c.ForkOwner+":"+q.branchOf(e.Number), c.Branch,
 				fmt.Sprintf("merge-queue check of #%d (never merged)", e.Number),
 				fmt.Sprintf("The merge queue's check of #%d as it will merge: %s, then #%d. This pull request is only where the check runs; it is never merged, and is closed when #%d leaves the queue.", e.Number, what, e.Number, e.Number))
 			if err != nil {
@@ -566,8 +627,8 @@ func (q *Queue) checks(ctx context.Context) error {
 		case q.now().Sub(e.Pushed) > c.Timeout && !e.Retried:
 			// No result in time: its check is started again once (closed and opened again).
 			q.logf("#%d's check gave no result in %s (seen: %v): started again", e.Number, c.Timeout, seen)
-			q.F.ClosePull(ctx, c.Repo, e.Check)
-			if err := q.F.ReopenPull(ctx, c.Repo, e.Check); err != nil {
+			q.trialsForge().ClosePull(ctx, c.Repo, e.Check)
+			if err := q.trialsForge().ReopenPull(ctx, c.Repo, e.Check); err != nil {
 				q.logf("#%d: its check #%d can't be opened again: %v", e.Number, e.Check, err)
 			}
 			e.Retried, e.Pushed = true, q.now()

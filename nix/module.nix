@@ -7,6 +7,8 @@ let
   json = pkgs.writeText "merge-queue.json" (builtins.toJSON {
     inherit (cfg) forge account listen page queues;
     token_file = "/run/credentials/merge-queue.service/token";
+    trials_account = cfg.trialsAccount;
+    trials_token_file = "/run/credentials/merge-queue.service/trials-token";
     state = "/var/lib/merge-queue/state";
     cache = "/var/cache/merge-queue";
     every = cfg.every;
@@ -22,7 +24,9 @@ in
     };
     forge = lib.mkOption { type = lib.types.str; description = "The forge's URL."; };
     account = lib.mkOption { type = lib.types.str; default = "merge-queue"; };
-    tokenFile = lib.mkOption { type = lib.types.str; description = "The queue account's token, readable by the service."; };
+    tokenFile = lib.mkOption { type = lib.types.str; description = "The queue account's token (write on each repository), readable by root."; };
+    trialsAccount = lib.mkOption { type = lib.types.str; default = "merge-queue-trials"; description = "The account that only reads each repository; its fork holds the trials (design.md D7)."; };
+    trialsTokenFile = lib.mkOption { type = lib.types.str; description = "The trials account's token, readable by root."; };
     listen = lib.mkOption { type = lib.types.str; default = "127.0.0.1:8470"; };
     page = lib.mkOption { type = lib.types.str; default = ""; };
     every = lib.mkOption { type = lib.types.str; default = "30s"; };
@@ -47,7 +51,10 @@ in
         CacheDirectory = "merge-queue";
         Restart = "always";
         RestartSec = 10;
-        LoadCredential = [ "token:${cfg.tokenFile}" ];
+        LoadCredential = [
+          "token:${cfg.tokenFile}"
+          "trials-token:${cfg.trialsTokenFile}"
+        ];
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
