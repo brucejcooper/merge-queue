@@ -474,15 +474,16 @@ func (q *Queue) endCheck(ctx context.Context, e Entry) {
 // fail takes one out that failed its check or doesn't merge, and says so on it.
 func (q *Queue) fail(ctx context.Context, i int, result, short, long string) {
 	e := q.s.Entries[i]
-	if err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "failure", Description: short, TargetURL: q.checkURL(e)}); err != nil {
-		q.logf("#%d: its status can't be set: %v", e.Number, err)
-	}
 	if err := q.F.CancelMerge(ctx, q.C.Repo, e.Number); err != nil {
 		q.logf("#%d: its scheduled merge can't be cancelled: %v", e.Number, err)
 	}
+	// The comment before the status: whoever is told by the status finds the comment that says why.
 	text := fmt.Sprintf("**Left the merge queue: %s.**\n\n%s\n\nWhen it is mended (a new commit, approved), ask for its merge again: \"Merge when checks succeed\".", short, long)
 	if err := q.F.Comment(ctx, q.C.Repo, e.Number, text); err != nil {
 		q.logf("#%d: can't comment: %v", e.Number, err)
+	}
+	if err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "failure", Description: short, TargetURL: q.checkURL(e)}); err != nil {
+		q.logf("#%d: its status can't be set: %v", e.Number, err)
 	}
 	if q.s.Failed == nil {
 		q.s.Failed = map[string]time.Time{}
