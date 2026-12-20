@@ -1,0 +1,448 @@
+// Package forge is the queue's Forgejo: the few calls of its REST API that the queue makes,
+// as the queue's own account.
+package forge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Pull is a pull request as the queue needs it.
+type Pull struct {
+	Number      int64
+	Title       string
+	URL         string
+	Head        string // its newest commit
+	HeadRef     string
+	HeadRepo    string
+	Base        string // the branch it merges into
+	Draft       bool
+	State       string // open, closed
+	Merged      bool
+	MergeCommit string
+	User        string
+}
+
+// Status is one context's newest commit status.
+type Status struct {
+	Context     string
+	State       string // pending, success, error, failure, warning
+	Description string
+	TargetURL   string
+	Creator     string
+}
+
+// Said is a comment on a pull request.
+type Said struct {
+	ID   int64
+	User string
+	Body string
+	At   time.Time
+}
+
+// Forgejo talks to one forge with one token.
+type Forgejo struct {
+	URL   string // https://git.example.org
+	Token string
+	HC    *http.Client
+}
+
+func (f *Forgejo) call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(f.URL, "/")+"/api/v1"+path, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "token "+f.Token)
+	req.Header.Set("Accept", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	hc := f.HC
+	if hc == nil {
+		hc = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if resp.StatusCode/100 != 2 {
+		return &Error{Method: method, Path: path, Code: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+	}
+	if out == nil || len(data) == 0 {
+		return nil
+	}
+	if s, ok := out.(*string); ok {
+		*s = string(data)
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+// Error is the forge's refusal.
+type Error struct {
+	Method, Path string
+	Code         int
+	Body         string
+}
+
+func (e *Error) Error() string {
+	b := e.Body
+	if len(b) > 300 {
+		b = b[:300]
+	}
+	return fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Code, b)
+}
+
+// Code is the HTTP status of a forge refusal, or 0.
+func Code(err error) int {
+	if e, ok := err.(*Error); ok {
+		return e.Code
+	}
+	return 0
+}
+
+func esc(repo string) string {
+	o, n, _ := strings.Cut(repo, "/")
+	return url.PathEscape(o) + "/" + url.PathEscape(n)
+}
+
+// Head is a branch's newest commit.
+func (f *Forgejo) Head(ctx context.Context, repo, branch string) (string, error) {
+	var b struct {
+		Commit struct {
+			ID string `json:"id"`
+		} `json:"commit"`
+	}
+	if err := f.call(ctx, "GET", "/repos/"+esc(repo)+"/branches/"+url.PathEscape(branch), nil, &b); err != nil {
+		return "", err
+	}
+	return b.Commit.ID, nil
+}
+
+type apiPull struct {
+	Number         int64  `json:"number"`
+	Title          string `json:"title"`
+	HTMLURL        string `json:"html_url"`
+	State          string `json:"state"`
+	Draft          bool   `json:"draft"`
+	Merged         bool   `json:"merged"`
+	MergeCommitSHA string `json:"merge_commit_sha"`
+	User           struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Head struct {
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+}
+
+func (a apiPull) pull() Pull {
+	p := Pull{Number: a.Number, Title: a.Title, URL: a.HTMLURL, Head: a.Head.SHA, HeadRef: a.Head.Ref, Base: a.Base.Ref,
+		Draft: a.Draft || isWIP(a.Title), State: a.State, Merged: a.Merged, MergeCommit: a.MergeCommitSHA, User: a.User.Login}
+	if a.Head.Repo != nil {
+		p.HeadRepo = a.Head.Repo.FullName
+	}
+	return p
+}
+
+// isWIP: Forgejo's own work-in-progress prefixes, which it won't merge.
+func isWIP(title string) bool {
+	t := strings.ToUpper(strings.TrimSpace(title))
+	for _, p := range []string{"WIP:", "[WIP]", "DRAFT:", "[DRAFT]"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// OpenPulls lists the open pull requests into a branch.
+func (f *Forgejo) OpenPulls(ctx context.Context, repo, base string) ([]Pull, error) {
+	var out []Pull
+	for page := 1; page <= 20; page++ {
+		var ps []apiPull
+		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls?state=open&limit=50&page=%d", esc(repo), page), nil, &ps); err != nil {
+			return nil, err
+		}
+		for _, a := range ps {
+			if a.Base.Ref == base {
+				out = append(out, a.pull())
+			}
+		}
+		if len(ps) < 50 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// Pull reads one pull request.
+func (f *Forgejo) Pull(ctx context.Context, repo string, n int64) (Pull, error) {
+	var a apiPull
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d", esc(repo), n), nil, &a); err != nil {
+		return Pull{}, err
+	}
+	return a.pull(), nil
+}
+
+// Scheduled says whether a merge is scheduled for when checks succeed ("Merge when checks
+// succeed"), by whom and since when. The forge shows it only in the timeline: its newest
+// pull_scheduled_merge or pull_cancel_scheduled_merge says (a merge ends it too).
+func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool, by string, at time.Time, err error) {
+	for page := 1; page <= 40; page++ {
+		var evs []struct {
+			Type string `json:"type"`
+			User struct {
+				Login string `json:"login"`
+			} `json:"user"`
+			Created time.Time `json:"created_at"`
+		}
+		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline?limit=50&page=%d", esc(repo), n, page), nil, &evs); err != nil {
+			return false, "", time.Time{}, err
+		}
+		for _, e := range evs {
+			switch e.Type {
+			case "pull_scheduled_merge":
+				on, by, at = true, e.User.Login, e.Created
+			case "pull_cancel_scheduled_merge", "merge_pull":
+				on, by, at = false, "", time.Time{}
+			}
+		}
+		if len(evs) < 50 {
+			break
+		}
+	}
+	return on, by, at, nil
+}
+
+// Approved: of the reviews by the approvers, at least want are approvals of head, none of them
+// dismissed or stale, and none asks for changes on head.
+func (f *Forgejo) Approved(ctx context.Context, repo string, n int64, head string, approvers []string, want int) (bool, error) {
+	var rs []struct {
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		State     string `json:"state"`
+		Commit    string `json:"commit_id"`
+		Stale     bool   `json:"stale"`
+		Dismissed bool   `json:"dismissed"`
+	}
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=100", esc(repo), n), nil, &rs); err != nil {
+		return false, err
+	}
+	last := map[string]string{}
+	for _, r := range rs {
+		ok := false
+		for _, a := range approvers {
+			ok = ok || strings.EqualFold(a, r.User.Login)
+		}
+		if !ok || r.Dismissed || (r.State != "APPROVED" && r.State != "REQUEST_CHANGES") {
+			continue
+		}
+		if r.Commit != head || r.Stale {
+			delete(last, strings.ToLower(r.User.Login))
+			continue
+		}
+		last[strings.ToLower(r.User.Login)] = r.State
+	}
+	got := 0
+	for _, s := range last {
+		if s == "REQUEST_CHANGES" {
+			return false, nil
+		}
+		got++
+	}
+	return got >= want, nil
+}
+
+// Statuses are a commit's newest status for each context.
+func (f *Forgejo) Statuses(ctx context.Context, repo, sha string) (map[string]Status, error) {
+	var c struct {
+		Statuses []struct {
+			Context     string `json:"context"`
+			Status      string `json:"status"`
+			Description string `json:"description"`
+			TargetURL   string `json:"target_url"`
+			Creator     *struct {
+				Login string `json:"login"`
+			} `json:"creator"`
+		} `json:"statuses"`
+	}
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/commits/%s/status", esc(repo), url.PathEscape(sha)), nil, &c); err != nil {
+		return nil, err
+	}
+	out := map[string]Status{}
+	for _, s := range c.Statuses {
+		st := Status{Context: s.Context, State: s.Status, Description: s.Description, TargetURL: s.TargetURL}
+		if s.Creator != nil {
+			st.Creator = s.Creator.Login
+		}
+		out[s.Context] = st
+	}
+	return out, nil
+}
+
+// SetStatus sets a commit status.
+func (f *Forgejo) SetStatus(ctx context.Context, repo, sha string, s Status) error {
+	d := s.Description
+	if len(d) > 250 {
+		d = d[:250]
+	}
+	return f.call(ctx, "POST", fmt.Sprintf("/repos/%s/statuses/%s", esc(repo), url.PathEscape(sha)),
+		map[string]string{"state": s.State, "context": s.Context, "description": d, "target_url": s.TargetURL}, nil)
+}
+
+// OpenPull opens a pull request from head ("owner:branch") into base.
+func (f *Forgejo) OpenPull(ctx context.Context, repo, head, base, title, body string) (int64, error) {
+	var a apiPull
+	if err := f.call(ctx, "POST", "/repos/"+esc(repo)+"/pulls", map[string]string{"head": head, "base": base, "title": title, "body": body}, &a); err != nil {
+		return 0, err
+	}
+	return a.Number, nil
+}
+
+// ClosePull closes a pull request.
+func (f *Forgejo) ClosePull(ctx context.Context, repo string, n int64) error {
+	return f.call(ctx, "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", esc(repo), n), map[string]string{"state": "closed"}, nil)
+}
+
+// Comment writes on a pull request.
+func (f *Forgejo) Comment(ctx context.Context, repo string, n int64, text string) error {
+	return f.call(ctx, "POST", fmt.Sprintf("/repos/%s/issues/%d/comments", esc(repo), n), map[string]string{"body": text}, nil)
+}
+
+// Comments since a time.
+func (f *Forgejo) Comments(ctx context.Context, repo string, n int64, since time.Time) ([]Said, error) {
+	var cs []struct {
+		ID   int64 `json:"id"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Body    string    `json:"body"`
+		Created time.Time `json:"created_at"`
+	}
+	q := ""
+	if !since.IsZero() {
+		q = "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
+	}
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/comments%s", esc(repo), n, q), nil, &cs); err != nil {
+		return nil, err
+	}
+	var out []Said
+	for _, c := range cs {
+		out = append(out, Said{ID: c.ID, User: c.User.Login, Body: c.Body, At: c.Created})
+	}
+	return out, nil
+}
+
+// CancelMerge ends a merge scheduled for when checks succeed.
+func (f *Forgejo) CancelMerge(ctx context.Context, repo string, n int64) error {
+	err := f.call(ctx, "DELETE", fmt.Sprintf("/repos/%s/pulls/%d/merge", esc(repo), n), nil, nil)
+	if Code(err) == http.StatusNotFound {
+		return nil // nothing scheduled
+	}
+	return err
+}
+
+// OpenIssue opens an issue (to tell a person something).
+func (f *Forgejo) OpenIssue(ctx context.Context, repo, title, body string) error {
+	return f.call(ctx, "POST", "/repos/"+esc(repo)+"/issues", map[string]string{"title": title, "body": body}, nil)
+}
+
+// FailureLog is the end of the log of a failed job of the newest workflow run on a commit, or "".
+func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) string {
+	var rs struct {
+		Runs []struct {
+			ID     int64  `json:"id"`
+			SHA    string `json:"commit_sha"`
+			Status string `json:"status"`
+		} `json:"workflow_runs"`
+	}
+	if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&limit=20", esc(repo), url.QueryEscape(sha)), nil, &rs) != nil {
+		return ""
+	}
+	for _, r := range rs.Runs {
+		if r.SHA != sha || r.Status != "failure" {
+			continue
+		}
+		var js struct {
+			Jobs []struct {
+				ID     int64  `json:"id"`
+				Status string `json:"status"`
+			} `json:"jobs"`
+		}
+		if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d/jobs", esc(repo), r.ID), nil, &js) != nil {
+			return ""
+		}
+		for _, j := range js.Jobs {
+			if j.Status != "failure" {
+				continue
+			}
+			var log string
+			if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", esc(repo), j.ID), nil, &log) == nil {
+				return Excerpt(log, 60)
+			}
+		}
+	}
+	return ""
+}
+
+// Excerpt is the lines of a log that say why it failed (Go's FAIL and panic lines), or else its end.
+func Excerpt(log string, most int) string {
+	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
+	var hit []string
+	for _, l := range lines {
+		if strings.Contains(l, "--- FAIL") || strings.HasPrefix(strings.TrimSpace(stripStamp(l)), "FAIL") || strings.Contains(l, "panic:") || strings.Contains(l, "FLAKY") {
+			hit = append(hit, l)
+		}
+	}
+	if len(hit) == 0 || len(hit) > most {
+		if len(lines) > most {
+			lines = lines[len(lines)-most:]
+		}
+		return strings.Join(lines, "\n")
+	}
+	return strings.Join(hit, "\n")
+}
+
+// stripStamp drops a runner's leading timestamp.
+func stripStamp(l string) string {
+	if i := strings.IndexByte(l, ' '); i > 18 && i < 40 && strings.Contains(l[:i], "T") {
+		return l[i+1:]
+	}
+	return l
+}
+
+// ReopenPull opens a closed pull request again (its check runs again: pull_request_target's
+// reopened).
+func (f *Forgejo) ReopenPull(ctx context.Context, repo string, n int64) error {
+	return f.call(ctx, "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", esc(repo), n), map[string]string{"state": "open"}, nil)
+}
+
+// Raw is any call of the API, for what the queue has no method for (tests, set-up).
+func (f *Forgejo) Raw(ctx context.Context, method, path string, in, out any) error {
+	return f.call(ctx, method, path, in, out)
+}

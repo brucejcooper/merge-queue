@@ -1,0 +1,114 @@
+// Package gitx makes the queue's trial commits with git: a repository of its own for each
+// queue, where main and the pull requests' heads are fetched, merged with merge-tree (no
+// working tree), and the result pushed to a branch of the queue account's fork.
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Git is one queue's repository.
+type Git struct {
+	Dir   string // its own bare repository
+	Base  string // the repository's clone URL
+	Fork  string // the fork's clone URL, where trial branches go
+	Token string // sent as the Authorization header to both
+	Name  string // the trial commits' author and committer
+	Email string
+}
+
+func (g *Git) run(ctx context.Context, env []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.Dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "HOME="+g.Dir)
+	if g.Token != "" {
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: token "+g.Token)
+	}
+	cmd.Env = append(cmd.Env, env...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	if err != nil {
+		return out.String(), fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func (g *Git) init(ctx context.Context) error {
+	if _, err := os.Stat(filepath.Join(g.Dir, "HEAD")); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(g.Dir, 0o700); err != nil {
+		return err
+	}
+	_, err := g.run(ctx, nil, "init", "-q", "--bare")
+	return err
+}
+
+// Fetch brings the branch and the named pull requests' heads.
+func (g *Git) Fetch(ctx context.Context, branch string, pulls ...int64) error {
+	if err := g.init(ctx); err != nil {
+		return err
+	}
+	args := []string{"fetch", "-q", "--no-tags", "--force", g.Base, "+refs/heads/" + branch + ":refs/mq/base/" + branch}
+	for _, n := range pulls {
+		args = append(args, fmt.Sprintf("+refs/pull/%d/head:refs/mq/pr/%d", n, n))
+	}
+	_, err := g.run(ctx, nil, args...)
+	return err
+}
+
+// Has: the commit is here.
+func (g *Git) Has(ctx context.Context, sha string) bool {
+	_, err := g.run(ctx, nil, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
+}
+
+// Tree is a commit's tree.
+func (g *Git) Tree(ctx context.Context, sha string) (string, error) {
+	return g.run(ctx, nil, "rev-parse", sha+"^{tree}")
+}
+
+// Merge makes the commit that merges head into on, as the forge's merge would: a merge commit
+// whose parents are on and head. conflict: they don't merge cleanly (no commit).
+func (g *Git) Merge(ctx context.Context, on, head, message string) (sha, tree string, conflict bool, err error) {
+	out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--no-messages", on, head)
+	if err != nil {
+		if strings.Contains(err.Error(), "exit status 1") {
+			return "", "", true, nil
+		}
+		return "", "", false, err
+	}
+	tree = strings.SplitN(out, "\n", 2)[0]
+	now := time.Now().UTC().Format(time.RFC3339)
+	env := []string{"GIT_AUTHOR_NAME=" + g.Name, "GIT_AUTHOR_EMAIL=" + g.Email, "GIT_COMMITTER_NAME=" + g.Name, "GIT_COMMITTER_EMAIL=" + g.Email,
+		"GIT_AUTHOR_DATE=" + now, "GIT_COMMITTER_DATE=" + now}
+	sha, err = g.run(ctx, env, "commit-tree", tree, "-p", on, "-p", head, "-m", message)
+	return sha, tree, false, err
+}
+
+// Push puts a commit at a branch of the fork, whatever was there.
+func (g *Git) Push(ctx context.Context, sha, branch string) error {
+	_, err := g.run(ctx, nil, "push", "-q", "--force", g.Fork, sha+":refs/heads/"+branch)
+	return err
+}
+
+// Delete removes a branch of the fork.
+func (g *Git) Delete(ctx context.Context, branch string) error {
+	_, err := g.run(ctx, nil, "push", "-q", g.Fork, ":refs/heads/"+branch)
+	return err
+}
+
+// PullHead is where a fetched pull request's head is kept.
+func PullHead(n int64) string { return fmt.Sprintf("refs/mq/pr/%d", n) }
+
+// Rev is the commit a ref names.
+func (g *Git) Rev(ctx context.Context, ref string) (string, error) {
+	return g.run(ctx, nil, "rev-parse", "--verify", ref+"^{commit}")
+}

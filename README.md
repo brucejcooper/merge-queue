@@ -1,3 +1,54 @@
 # merge-queue
 
-A merge queue for Forgejo: each pull request checked as it will merge, merged by itself, in order
+A merge queue for Forgejo: each pull request is checked as the branch will be when its turn
+comes (the branch, those ahead of it, itself), two at once, and merged by itself, in order, by
+its own merge commit. The forge enforces it: the branch's protection requires the queue's status.
+
+- What it is for: [docs/requirements.md](docs/requirements.md)
+- How it works and why: [docs/design.md](docs/design.md)
+
+## Joining
+
+Ask for the merge on the forge: **Merge when checks succeed** (`merge_when_checks_succeed`), once
+the pull request is approved. Anyone who may merge does it this way: a person, Renovate, AAE's
+boundary. The queue's page says where it is, and so does the pull request's `merge-queue` status.
+
+## Running it
+
+    merge-queue -config /etc/merge-queue/config.json
+
+```json
+{
+  "forge": "https://git.8bitcloud.com",
+  "token_file": "/var/lib/merge-queue/token",
+  "account": "merge-queue",
+  "listen": "0.0.0.0:8470",
+  "state": "/var/lib/merge-queue/state",
+  "cache": "/var/cache/merge-queue",
+  "page": "http://forgejo:8470/",
+  "queues": [
+    {"repo": "bruce/AutonomousAgenticEngineering", "checks": ["pr / check (pull_request_target)"],
+     "approvers": ["aae-review", "bruce"], "approvals": 1, "at_once": 2, "tell": "bruce"}
+  ]
+}
+```
+
+The NixOS module (`nixosModules.default`, `services.merge-queue`) writes it and runs the
+service. The repository's own check must run on pull requests from the queue account's fork,
+which are where the trials are checked.
+
+## The override
+
+When the queue itself is broken, one named pull request may go in without its check:
+
+    MERGE_QUEUE_TOKEN=<your token> merge-queue override -repo owner/name -pr N -reason "why"
+
+It writes the reason on the pull request, then sets the status. The rule is never lifted.
+
+## Tests
+
+    go vet ./... && go test ./...
+
+`internal/queue/forge_test.go` runs the queue against a real Forgejo with made-up accounts
+(AAE's throwaway forge, `tests/local/cmd/forge` there): `MQ_FORGE_JSON=/path/forge.json go test
+./internal/queue`. It is skipped without it.

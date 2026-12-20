@@ -1,0 +1,44 @@
+# The merge queue: what it is for
+
+Bruce, 2026-12-20: "PRs aren't checked at approval, they should be checked at merge time,
+pipelined through a merge queue", and the rule holds for everyone: "yes, fucking everyone.
+only exceptions allowed through." Batches (AAE's AD-50) went: a pull request that went in
+inside a batch could not be traced to its own merge.
+
+## Requirements
+
+- **REQ-1 One queue for each protected branch.** A pull request joins at the end when it is
+  approved and someone with the right to merge asks for it: "Merge when checks succeed" on the
+  forge. That is how a person, Renovate and AAE's boundary all join; the queue reads the forge,
+  not anybody's tasks. Nothing is checked before it is in the queue.
+- **REQ-2 Checked as it will merge.** Each is checked as the branch will be when its turn
+  comes: the branch, those ahead of it in the queue, and itself. Pipelined: the next one's check
+  starts without waiting for the one ahead to finish, as many at once as the runner has slots
+  for checks (two now).
+- **REQ-3 Merged by itself, in order.** When the one at the front has passed, that pull
+  request is merged, by its own merge commit, and the forge shows it merged. Then the next.
+  Never one before those ahead of it, and nothing is ever merged that stands for several.
+- **REQ-4 One that fails leaves alone.** A failed check or a conflict takes that one out,
+  back to whoever asked, with the output, on the pull request itself. Those behind it were
+  checked with it in, so they are checked again without it.
+- **REQ-5 The merged tree is the checked tree.** After each merge the branch's tree is
+  compared with the tree that was checked. The same: nothing is checked again. Not the same
+  (somebody merged by hand), or the branch moved by anything else: the queue's checks start
+  again on the branch as it is. So two that pass apart can't break the branch together.
+- **REQ-6 The forge enforces it.** The branch's protection requires the queue's own status,
+  `merge-queue`, which the queue sets on a pull request's own head only when it is at the
+  front and passed. Nobody pushes to the branch, administrators included; the merge button
+  refuses everybody until then.
+- **REQ-7 It can't get stuck.** A check that doesn't report in time is run once more, then
+  treated as failed and said. The queue is kept on disk and goes on after a restart. It works
+  while AAE is down: it is a service of its own.
+- **REQ-8 It can be seen.** A page shows each queue in order, and what each in it is doing,
+  and the last that left it, with why.
+- **REQ-9 The check's rights don't grow.** What a check runs is pull-request code that nobody
+  but a reviewer may have read: it runs as a pull request's check runs today (the repository's
+  own pull-request workflow, main's copy of it, on the runner slots pull requests have, with a
+  token that only reads). A pull request that changes the workflow counts only from main's copy.
+- **REQ-10 Exceptions are deliberate and seen.** The only way round is an override: for one
+  named pull request, with a reason, by whoever may give it, logged on the pull request where
+  Bruce sees it. A change to the branch's protection, or a commit on the branch the queue didn't
+  let in, by anyone, is noticed and told to Bruce.
