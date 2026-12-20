@@ -41,7 +41,11 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    they are made again on the branch. A comment on it says what it was checked as, and where.
 
 Each step goes on whatever the one before met: a trial that can't be made now doesn't keep a
-passed front from its merge.
+passed front from its merge. One pull request that can't be read (the forge answers an error
+for it, its schedule, its approval or its reviews) is left as it is for that look, and the error
+is logged; the others go on. The forge answering 404 for it means it is gone: it leaves. A
+passed front whose standing couldn't be read in a look isn't let go in that look: what wasn't
+read (an approval taken back, someone asking for changes) may be what stops it.
 
 8. **The rule.** Each look reads the branch's protection as a writer may (`GET
    /branches/<branch>`: protected, the checks it requires, the approvals, whether the queue's
@@ -103,6 +107,12 @@ that left, with why.
   request starts waits for a person's approval, as any reader's fork's does, while pr.yml
   (`pull_request_target`, main's copy) runs as it does for any pull request. The queue's
   account (write) only reads, sets statuses, comments and cancels scheduled merges.
+  The trials account must be **restricted** as well as a reader: Forgejo 15 (`services/actions/
+  trust.go`) trusts a fork pull request's poster with Actions when it can write the Actions unit
+  (implicitly) or was marked "always trust" on the repository (explicitly), and a restricted
+  user can never be marked so. A "trust once" approval approves only the runs then waiting on
+  that pull request; a later push to it (the next trial) is the trials account's, not trusted,
+  so its runs wait again. So no one approval lets later trials' own workflows run.
 
 ## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
 

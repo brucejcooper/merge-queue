@@ -496,3 +496,36 @@ func TestOneThatCantBeReadDoesntStopTheOthers(t *testing.T) {
 		t.Fatalf("#b: %+v", g)
 	}
 }
+
+// unapproved is a forge that can't say whether one pull request is still approved.
+type unapproved struct {
+	Forge
+	n int64
+}
+
+func (u *unapproved) Approved(ctx context.Context, repo string, n int64, head string, approvers []string, want int) (bool, error) {
+	if n == u.n {
+		return false, fmt.Errorf("500 the forge can't say")
+	}
+	return u.Forge.Approved(ctx, repo, n, head, approvers, want)
+}
+
+// A front that passed is let go only in a look that read its standing: what wasn't read (an
+// approval taken back, a review asking for changes) may be what stops it.
+func TestAPassedFrontWhoseStandingCantBeReadWaits(t *testing.T) {
+	x := newFx(t)
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a in", func() bool { _, ok := x.entry(a); return ok })
+	x.q.F = &unapproved{Forge: x.as["aae-merge"], n: a}
+	x.until("#a passed", func() bool { e, _ := x.entry(a); return e.Passed })
+	for range 3 {
+		if err := x.q.Tick(context.Background()); err == nil {
+			t.Fatal("a look that couldn't read #a said nothing")
+		}
+	}
+	if e, _ := x.entry(a); !e.Released.IsZero() || x.pull(a).Merged {
+		t.Fatalf("#a let go unread: %+v", e)
+	}
+	x.q.F = x.as["aae-merge"]
+	x.until("#a merged", func() bool { return x.pull(a).Merged })
+}
