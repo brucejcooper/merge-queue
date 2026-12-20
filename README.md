@@ -50,8 +50,10 @@ It writes the reason on the pull request, then sets the status. The rule is neve
 
 ## Tests
 
-    go vet ./... && go test ./...
+    tests/check.sh
 
-`internal/queue/forge_test.go` runs the queue against a real Forgejo with made-up accounts
-(AAE's throwaway forge, `tests/local/cmd/forge` there): `MQ_FORGE_JSON=/path/forge.json go test
-./internal/queue`. It is skipped without it.
+What pr.yml runs on every pull request: `go vet`, every test, and `nix build`.
+`internal/queue/forge_test.go` runs the queue against a real Forgejo of the real forge's release
+with made-up accounts, which `tests/forge.sh DIR` starts (fetching the release once, its checksum
+checked) and describes in `DIR/forge.json`: by hand, `MQ_FORGE_JSON=DIR/forge.json go test
+./internal/queue`. Without it they skip, and the check fails on a skipped test.
