@@ -17,8 +17,10 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    issue. A merge of the queue's own is told apart by its tree (below).
 3. **Who joins.** An open pull request into the branch whose merge is asked for, "Merge when
    checks succeed", approved as the forge counts it (by the approvers, on its newest commit,
-   nobody asking for changes), not a draft, in the order asked. One that failed joins again
-   only when its merge is asked again after it failed.
+   nobody asking for changes), not a draft, in the order asked. Its merge must have been asked
+   for since its newest push, and since it was last pointed at another branch (D8). One that
+   failed joins again only when its merge is asked again after it failed, at the same commit or
+   a newer one.
 4. **Trials.** For each of the first `at_once` (2) without one: the trial of the one ahead (or
    the branch), with this one merged in (`git merge-tree`, then a merge commit whose parents
    are those two, as the forge's own merge makes), pushed to `mq/<branch>/<number>` in the
@@ -28,9 +30,9 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
    the repository's check (pr.yml's `concurrency`) ends the one before.
 5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`) is
-   `success` on its commit. A failure takes that one out: status `failure` on its head, its
-   scheduled merge cancelled, and a comment with the check and the part of the log that says
-   why. No result in `timeout` (90 min): the check pull request is closed and opened again, so
+   `success` on its commit. A failure takes that one out: status `failure` on its head, and a
+   comment with the check and the part of the log that says why. The forge keeps its scheduled
+   merge, which no longer counts (D8). No result in `timeout` (90 min): the check pull request is closed and opened again, so
    the check runs once more; none again: taken out, said.
 6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
    `merge-queue`: `success` on its own head, saying what it passed as and where. The forge's
@@ -106,13 +108,27 @@ that left, with why.
   second account's, which only reads the repository: a workflow of the trial's own that a pull
   request starts waits for a person's approval, as any reader's fork's does, while pr.yml
   (`pull_request_target`, main's copy) runs as it does for any pull request. The queue's
-  account (write) only reads, sets statuses, comments and cancels scheduled merges.
+  account (write) only reads, sets statuses and comments.
   The trials account must be **restricted** as well as a reader: Forgejo 15 (`services/actions/
   trust.go`) trusts a fork pull request's poster with Actions when it can write the Actions unit
   (implicitly) or was marked "always trust" on the repository (explicitly), and a restricted
   user can never be marked so. A "trust once" approval approves only the runs then waiting on
   that pull request; a later push to it (the next trial) is the trials account's, not trusted,
   so its runs wait again. So no one approval lets later trials' own workflows run.
+- **D8 A request to merge is for one commit** (2026-12-22, AAE's t-2186). The forge schedules a
+  merge for a pull request, not for a commit: it keeps the schedule through a failed check, a
+  conflict and any push. Taken at the forge's word, a pull request that had left the queue joined
+  again as soon as its new commit was approved, before anybody had asked for that commit's merge:
+  AAE's merge judge, who decides whether Bruce must see it, was still being asked (#494, #508,
+  #540). The queue used to cancel the schedule as one left, and couldn't: every time the forge
+  answered 403, since only the one who asked or one who may merge may cancel, and the queue's
+  account is neither (D7). Nor would that have mended a push from outside the queue. So the queue
+  reads the request against the timeline: a push (`pull_push`) or a change of the branch it
+  merges into (`change_target_branch`) after it ends it. Nothing need be cancelled, and the
+  queue's account needs no more rights. To ask again, the old schedule is cancelled first (the
+  forge refuses a second, 409) by whoever may merge, whoever made it: AAE's boundary does that as
+  it asks; a person does it by the button on the forge's page. A merge asked for in the moment
+  between a push and the forge noting it in the timeline counts as before the push: ask again.
 
 ## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
 
@@ -121,15 +137,17 @@ that left, with why.
   administrator) plain merge is refused; his `force_merge` goes through (D3); his push is
   refused, by the API (403) and by git ("pre-receive hook declined").
 - "Merge when checks succeed" (`merge_when_checks_succeed`) is accepted while the status is
-  missing (201), and `DELETE .../pulls/N/merge` cancels it (204). Once `merge-queue` is set to
+  missing (201), and `DELETE .../pulls/N/merge` cancels it (204), for whoever asked and for
+  anyone who may merge into the branch (its merge whitelist), else 403. Asked while one is
+  scheduled, by anyone: 409, "already scheduled to auto merge when checks succeed". Once `merge-queue` is set to
   `success`, the forge merges within seconds, as whoever asked.
 - The timeline needs a token with `read:issue`.
 
 ## Rights
 
 The queue's account: write on each repository it queues (the least that sets a status; it
-merges nothing itself). Its token: `write:repository` and `write:issue` (comments, cancelling a
-scheduled merge, telling Bruce).
+merges nothing itself, and is not among those who may). Its token: `write:repository` and
+`write:issue` (comments, telling Bruce). The tests run it with those rights.
 
 The trials account: read on each repository, and its own fork of each (Actions off), where it
 pushes trial branches and from which it opens the check pull requests. Its token:

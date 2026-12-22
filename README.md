@@ -11,7 +11,9 @@ its own merge commit. The forge enforces it: the branch's protection requires th
 
 Ask for the merge on the forge: **Merge when checks succeed** (`merge_when_checks_succeed`), once
 the pull request is approved. Anyone who may merge does it this way: a person, Renovate, AAE's
-boundary. The queue's page says where it is, and so does the pull request's `merge-queue` status.
+boundary. The ask is for the commit it was made for: after a push, or once it has left the queue,
+cancel the old one there and ask again (the forge keeps it, but the queue doesn't count it).
+The queue's page says where it is, and so does the pull request's `merge-queue` status.
 
 ## Running it
 

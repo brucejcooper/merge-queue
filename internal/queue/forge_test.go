@@ -58,7 +58,7 @@ func newFx(t *testing.T) *fx {
 	x.name = fmt.Sprintf("mq%d", rand.Intn(1e9))
 	x.repo = "bruce/" + x.name
 	x.raw("bruce", "POST", "/user/repos", map[string]any{"name": x.name, "auto_init": true, "default_branch": "main", "readme": "Default"}, nil)
-	for u, perm := range map[string]string{"aae-dev": "read", "aae-review": "read", "aae-merge": "write", "ann": "write"} {
+	for u, perm := range map[string]string{"aae-dev": "read", "aae-review": "read", "aae-merge": "write", "ann": "write", account: "write", trials: "read"} {
 		x.raw("bruce", "PUT", "/repos/"+x.repo+"/collaborators/"+u, map[string]string{"permission": perm}, nil)
 	}
 	x.raw("bruce", "POST", "/repos/"+x.repo+"/branch_protections", map[string]any{
@@ -74,15 +74,19 @@ func newFx(t *testing.T) *fx {
 }
 
 // trials is the account whose fork holds the trials and whose check pull requests they are: one
-// that only reads the repository (design.md D7). The queue's own account, aae-merge, writes.
-const trials = "aae-review"
+// that only reads the repository (design.md D7).
+const trials = "merge-queue-trials"
+
+// account is the queue's own, with the rights it has on the real forge: it writes, and is not
+// among those who may merge. Run as one that may, a test shows what the queue can't do.
+const account = "merge-queue"
 
 func (x *fx) queue(cache string) *Queue {
 	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx}, Approvers: []string{"aae-review", "ann"},
 		Approvals: 1, AtOnce: 2, Timeout: 4 * time.Second, Context: "merge-queue", Tell: "bruce"}
 	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
 		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
-	q := &Queue{C: c, F: x.as["aae-merge"], T: x.as[trials], G: g, File: x.file, Log: testLogger(x.t)}
+	q := &Queue{C: c, F: x.as[account], T: x.as[trials], G: g, File: x.file, Log: testLogger(x.t)}
 	if err := q.Load(); err != nil {
 		x.t.Fatal(err)
 	}
@@ -123,10 +127,83 @@ func (x *fx) pr(branch string, files map[string]string, schedule bool) int64 {
 	return p.Number
 }
 
-func (x *fx) schedule(n int64) {
+func (x *fx) schedule(n int64) { x.t.Helper(); x.scheduleAs("ann", n) }
+
+func (x *fx) scheduleAs(who string, n int64) {
 	x.t.Helper()
 	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
-	x.raw("ann", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+	x.raw(who, "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+}
+
+// again asks for a merge whose old request the forge still keeps, as AAE's boundary does: the
+// forge refuses a second one (409), so the merging account cancels the old one, whoever made it,
+// and asks anew.
+func (x *fx) again(n int64) {
+	x.t.Helper()
+	path := fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n)
+	err := x.as["aae-merge"].Raw(context.Background(), "POST", path, map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+	if forge.Code(err) != http.StatusConflict || !strings.Contains(err.Error(), "already scheduled to auto merge") {
+		x.t.Fatalf("asked again over the old request: %v", err)
+	}
+	x.raw("aae-merge", "DELETE", path, nil, nil)
+	x.scheduleAs("aae-merge", n)
+}
+
+// push adds a commit to a pull request's branch.
+func (x *fx) push(n int64, branch, name, content string) {
+	x.t.Helper()
+	x.raw("aae-dev", "POST", "/repos/aae-dev/"+x.name+"/contents/"+name,
+		map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(content)), "message": "add " + name, "branch": branch}, nil)
+	x.pushed(n)
+}
+
+// pushed waits for the forge to have taken the newest push in: the timeline names its commit
+// (opening a pull request is a push there too), and whether it merges is worked out (until then
+// a merge is answered "try again later").
+func (x *fx) pushed(n int64) {
+	x.t.Helper()
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		var evs []struct {
+			Type string `json:"type"`
+			Body string `json:"body"`
+		}
+		var p struct {
+			Mergeable bool `json:"mergeable"`
+			Head      struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
+		}
+		x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline?limit=50", x.repo, n), nil, &evs)
+		x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/pulls/%d", x.repo, n), nil, &p)
+		for _, e := range evs {
+			if e.Type == "pull_push" && strings.Contains(e.Body, p.Head.SHA) && p.Mergeable {
+				return
+			}
+		}
+	}
+	x.t.Fatalf("#%d: the forge never took the push in", n)
+}
+
+func (x *fx) approve(n int64) {
+	x.t.Helper()
+	x.raw("aae-review", "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n), map[string]string{"event": "APPROVED", "body": "ok"}, nil)
+}
+
+// staysOut: a few looks at it, approved, don't take it in.
+func (x *fx) staysOut(n int64) {
+	x.t.Helper()
+	p := x.pull(n)
+	if ok, err := x.q.F.Approved(context.Background(), x.repo, n, p.Head, x.q.C.Approvers, 1); err != nil || !ok {
+		x.t.Fatalf("#%d isn't approved at %s (%v): that it stays out would show nothing", n, p.Head, err)
+	}
+	for range 3 {
+		if err := x.q.Tick(context.Background()); err != nil {
+			x.t.Fatal(err)
+		}
+		if e, in := x.entry(n); in {
+			x.t.Fatalf("#%d joined, and nobody asked for the merge of %s: %+v", n, p.Head, e)
+		}
+	}
 }
 
 // ci stands in for the repository's check on each open check pull request.
@@ -281,21 +358,66 @@ func TestOneThatFailsLeavesWithTheOutput(t *testing.T) {
 	if st["merge-queue"].State != "failure" || x.pull(f).Merged {
 		t.Fatalf("status %+v, merged %v", st["merge-queue"], x.pull(f).Merged)
 	}
-	if on, _, _, _ := x.as["bruce"].Scheduled(context.Background(), x.repo, f); on {
-		t.Fatal("its merge is still scheduled")
-	}
 	if !strings.Contains(x.comments(f), "Left the merge queue: its check failed") {
 		t.Fatalf("comments: %s", x.comments(f))
 	}
-	// It doesn't come back by itself, but does when asked again.
+	// It doesn't come back by itself, but does when asked again, the same commit too.
+	x.staysOut(f)
+	x.again(f)
 	x.q.Tick(context.Background())
-	if _, in := x.entry(f); in {
-		t.Fatal("it joined again without being asked")
+	if e, in := x.entry(f); !in || e.By != "aae-merge" {
+		t.Fatalf("asked again, it didn't join: %+v", e)
 	}
-	x.schedule(f)
+}
+
+// The forge keeps a request to merge through a failed check and a push. It was made for the
+// commit that failed: the mend, approved, joins only when its own merge is asked for, which AAE
+// does once its merge judge has let that commit go (#494, 2026-12-22, joined five minutes before).
+func TestAMendJoinsOnlyWhenItsOwnMergeIsAskedFor(t *testing.T) {
+	x := newFx(t)
+	m := x.pr("m", map[string]string{"FAIL": "x\n", "m.txt": "m\n"}, true) // asked for by ann
+	x.until("#m failed", func() bool { _, ok := x.gone(m); return ok })
+	var f struct {
+		SHA string `json:"sha"`
+	}
+	x.raw("aae-dev", "GET", "/repos/aae-dev/"+x.name+"/contents/FAIL?ref=m", nil, &f)
+	x.raw("aae-dev", "DELETE", "/repos/aae-dev/"+x.name+"/contents/FAIL", map[string]string{"sha": f.SHA, "branch": "m", "message": "mended"}, nil)
+	x.pushed(m)
+	x.approve(m)
+	x.staysOut(m)
+	x.again(m)
+	x.until("#m merged", func() bool { return x.pull(m).Merged })
+}
+
+// One pushed to while it is in the queue leaves, and its request with it.
+func TestAPushInTheQueueEndsItsRequest(t *testing.T) {
+	x := newFx(t)
+	p := x.pr("p", map[string]string{"SILENT": "x\n"}, true)
+	x.until("#p in", func() bool { _, ok := x.entry(p); return ok })
+	x.push(p, "p", "more.txt", "more\n")
+	x.until("#p out", func() bool { _, ok := x.gone(p); return ok })
+	x.approve(p)
+	x.staysOut(p)
+	x.again(p)
+	x.until("#p in again", func() bool { _, ok := x.entry(p); return ok })
+}
+
+// A merge asked for into another branch isn't asked for into this one.
+func TestARequestIntoAnotherBranchIsntOneIntoThis(t *testing.T) {
+	x := newFx(t)
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branches", map[string]string{"new_branch_name": "side", "old_branch_name": "main"}, nil)
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branch_protections", map[string]any{"rule_name": "side", "enable_status_check": true, "status_check_contexts": []string{"never"}}, nil)
+	n := x.pr("s", map[string]string{"s.txt": "s\n"}, false)
+	path := fmt.Sprintf("/repos/%s/pulls/%d", x.repo, n)
+	x.raw("aae-dev", "PATCH", path, map[string]string{"base": "side"}, nil)
+	x.schedule(n)
+	time.Sleep(1100 * time.Millisecond)
+	x.raw("aae-dev", "PATCH", path, map[string]string{"base": "main"}, nil)
+	x.staysOut(n)
+	x.again(n)
 	x.q.Tick(context.Background())
-	if _, in := x.entry(f); !in {
-		t.Fatal("asked again, it didn't join")
+	if _, in := x.entry(n); !in {
+		t.Fatal("asked for into main, it didn't join")
 	}
 }
 
@@ -484,12 +606,12 @@ func TestOneThatCantBeReadDoesntStopTheOthers(t *testing.T) {
 	b := x.pr("b", map[string]string{"b.txt": "b\n", "SILENT": "x\n"}, true)
 	c := x.pr("c", map[string]string{"c.txt": "c\n"}, true)
 	x.until("all three in", func() bool { _, ok := x.entry(c); return ok })
-	x.q.F = &unreadable{Forge: x.as["aae-merge"], n: b}
+	x.q.F = &unreadable{Forge: x.as[account], n: b}
 	x.until("#a merged, #b unreadable", func() bool { return x.pull(a).Merged })
 	if _, ok := x.entry(b); !ok {
 		t.Fatal("#b, which couldn't be read, was taken out")
 	}
-	x.q.F = x.as["aae-merge"]
+	x.q.F = x.as[account]
 	x.raw("bruce", "DELETE", fmt.Sprintf("/repos/%s/issues/%d", x.repo, b), nil, nil)
 	x.until("#c merged", func() bool { return x.pull(c).Merged })
 	if g, ok := x.gone(b); !ok || !strings.Contains(g.Why, "gone from the forge") {
@@ -516,7 +638,7 @@ func TestAPassedFrontWhoseStandingCantBeReadWaits(t *testing.T) {
 	x := newFx(t)
 	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
 	x.until("#a in", func() bool { _, ok := x.entry(a); return ok })
-	x.q.F = &unapproved{Forge: x.as["aae-merge"], n: a}
+	x.q.F = &unapproved{Forge: x.as[account], n: a}
 	x.until("#a passed", func() bool { e, _ := x.entry(a); return e.Passed })
 	for range 3 {
 		if err := x.q.Tick(context.Background()); err == nil {
@@ -526,6 +648,6 @@ func TestAPassedFrontWhoseStandingCantBeReadWaits(t *testing.T) {
 	if e, _ := x.entry(a); !e.Released.IsZero() || x.pull(a).Merged {
 		t.Fatalf("#a let go unread: %+v", e)
 	}
-	x.q.F = x.as["aae-merge"]
+	x.q.F = x.as[account]
 	x.until("#a merged", func() bool { return x.pull(a).Merged })
 }
