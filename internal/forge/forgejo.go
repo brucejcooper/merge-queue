@@ -450,7 +450,8 @@ func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) string {
 			Status string `json:"status"`
 		} `json:"workflow_runs"`
 	}
-	if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&limit=20", esc(repo), url.QueryEscape(sha)), nil, &rs) != nil {
+	// page: without one Forgejo 15 ignores limit and lists every run.
+	if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&page=1&limit=20", esc(repo), url.QueryEscape(sha)), nil, &rs) != nil {
 		return ""
 	}
 	for _, r := range rs.Runs {
