@@ -18,7 +18,7 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
 3. **Who joins.** An open pull request into the branch whose merge is asked for, "Merge when
    checks succeed", approved as the forge counts it (by the approvers, on its newest commit,
    nobody asking for changes), not a draft, in the order asked. Its merge must have been asked
-   for since its newest push, and since it was last pointed at another branch (D8). One that
+   for since its newest push, and since it was last closed or pointed at another branch (D8). One that
    failed joins again only when its merge is asked again after it failed, at the same commit or
    a newer one.
 4. **Trials.** For each of the first `at_once` (2) without one: the trial of the one ahead (or
@@ -123,8 +123,9 @@ that left, with why.
   #540). The queue used to cancel the schedule as one left, and couldn't: every time the forge
   answered 403, since only the one who asked or one who may merge may cancel, and the queue's
   account is neither (D7). Nor would that have mended a push from outside the queue. So the queue
-  reads the request against the timeline: a push (`pull_push`) or a change of the branch it
-  merges into (`change_target_branch`) after it ends it. Nothing need be cancelled, and the
+  reads the request against the timeline: a push (`pull_push`), a change of the branch it
+  merges into (`change_target_branch`) or its closing (`close`; the forge notes no push to a closed
+  one) after it ends it. Nothing need be cancelled, and the
   queue's account needs no more rights. To ask again, the old schedule is cancelled first (the
   forge refuses a second, 409) by whoever may merge, whoever made it: AAE's boundary does that as
   it asks; a person does it by the button on the forge's page. A merge asked for in the moment
@@ -141,7 +142,10 @@ that left, with why.
   anyone who may merge into the branch (its merge whitelist), else 403. Asked while one is
   scheduled, by anyone: 409, "already scheduled to auto merge when checks succeed". Once `merge-queue` is set to
   `success`, the forge merges within seconds, as whoever asked.
-- The timeline needs a token with `read:issue`.
+- The timeline needs a token with `read:issue`. It is read whole, with no page asked for. Asked
+  for by pages, its end can't be told: the forge takes a page of 50 and then leaves out inline
+  review comments and references from repositories the account can't read, so a page in the
+  middle can be short, or empty, and its `X-Total-Count` counts only the page.
 
 ## Rights
 

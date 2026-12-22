@@ -173,7 +173,7 @@ func (x *fx) pushed(n int64) {
 				SHA string `json:"sha"`
 			} `json:"head"`
 		}
-		x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline?limit=50", x.repo, n), nil, &evs)
+		x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", x.repo, n), nil, &evs)
 		x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/pulls/%d", x.repo, n), nil, &p)
 		for _, e := range evs {
 			if e.Type == "pull_push" && strings.Contains(e.Body, p.Head.SHA) && p.Mergeable {
@@ -387,6 +387,42 @@ func TestAMendJoinsOnlyWhenItsOwnMergeIsAskedFor(t *testing.T) {
 	x.staysOut(m)
 	x.again(m)
 	x.until("#m merged", func() bool { return x.pull(m).Merged })
+}
+
+// The push is seen however long the timeline is, and whatever of it the forge leaves out of its
+// answer after taking a page of it: here a whole page's worth of inline review comments.
+func TestAPushIsSeenInALongTimeline(t *testing.T) {
+	x := newFx(t)
+	l := x.pr("l", map[string]string{"FAIL": "x\n", "l.txt": "l\n"}, true)
+	x.until("#l failed", func() bool { _, ok := x.gone(l); return ok })
+	var inline []map[string]any
+	for i := range 120 {
+		inline = append(inline, map[string]any{"path": "l.txt", "new_position": 1, "body": fmt.Sprint("inline ", i)})
+	}
+	x.raw("ann", "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, l), map[string]any{"event": "COMMENT", "body": "see inline", "comments": inline}, nil)
+	x.push(l, "l", "more.txt", "more\n")
+	x.approve(l)
+	var page []any
+	x.raw(account, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline?limit=50&page=2", x.repo, l), nil, &page)
+	if len(page) != 0 {
+		t.Fatalf("page 2 of its timeline has %d events: the forge hides nothing here, and this shows nothing", len(page))
+	}
+	x.staysOut(l)
+	x.again(l)
+	x.q.Tick(context.Background())
+	if _, in := x.entry(l); !in {
+		t.Fatal("asked again, it didn't join")
+	}
+}
+
+// Closed and opened again, it is asked for again.
+func TestClosingEndsItsRequest(t *testing.T) {
+	x := newFx(t)
+	c := x.pr("c", map[string]string{"c.txt": "c\n"}, true)
+	path := fmt.Sprintf("/repos/%s/pulls/%d", x.repo, c)
+	x.raw("aae-dev", "PATCH", path, map[string]string{"state": "closed"}, nil)
+	x.raw("aae-dev", "PATCH", path, map[string]string{"state": "open"}, nil)
+	x.staysOut(c)
 }
 
 // One pushed to while it is in the queue leaves, and its request with it.

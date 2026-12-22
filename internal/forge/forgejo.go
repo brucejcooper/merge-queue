@@ -213,29 +213,29 @@ func (f *Forgejo) Pull(ctx context.Context, repo string, n int64) (Pull, error) 
 // checks succeed"), by whom and since when. The forge shows it only in the timeline: its newest
 // pull_scheduled_merge or pull_cancel_scheduled_merge says (a merge ends it too). A request is for
 // the commit, and the branch it merges into, that it was made for: a push or a change of that
-// branch after it ends it, though the forge itself keeps it (design.md D8).
+// branch after it ends it, though the forge itself keeps it (design.md D8). So does closing it: a
+// push while it is closed isn't in the timeline.
+//
+// The whole timeline is read in one call, with no page asked for. By pages its end can't be told:
+// the forge takes a page of events and then leaves out those the account may not see and inline
+// review comments, so a page in the middle comes back short, or empty.
 func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool, by string, at time.Time, err error) {
-	for page := 1; page <= 40; page++ {
-		var evs []struct {
-			Type string `json:"type"`
-			User struct {
-				Login string `json:"login"`
-			} `json:"user"`
-			Created time.Time `json:"created_at"`
-		}
-		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline?limit=50&page=%d", esc(repo), n, page), nil, &evs); err != nil {
-			return false, "", time.Time{}, err
-		}
-		for _, e := range evs {
-			switch e.Type {
-			case "pull_scheduled_merge":
-				on, by, at = true, e.User.Login, e.Created
-			case "pull_cancel_scheduled_merge", "merge_pull", "pull_push", "change_target_branch":
-				on, by, at = false, "", time.Time{}
-			}
-		}
-		if len(evs) < 50 {
-			break
+	var evs []struct {
+		Type string `json:"type"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Created time.Time `json:"created_at"`
+	}
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
+		return false, "", time.Time{}, err
+	}
+	for _, e := range evs {
+		switch e.Type {
+		case "pull_scheduled_merge":
+			on, by, at = true, e.User.Login, e.Created
+		case "pull_cancel_scheduled_merge", "merge_pull", "pull_push", "change_target_branch", "close":
+			on, by, at = false, "", time.Time{}
 		}
 	}
 	return on, by, at, nil
