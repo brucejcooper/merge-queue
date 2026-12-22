@@ -33,7 +33,6 @@ type Forge interface {
 	ClosePull(ctx context.Context, repo string, n int64) error
 	ReopenPull(ctx context.Context, repo string, n int64) error
 	Comment(ctx context.Context, repo string, n int64, text string) error
-	CancelMerge(ctx context.Context, repo string, n int64) error
 	OpenIssue(ctx context.Context, repo, title, body string) error
 	FailureLog(ctx context.Context, repo, sha string) string
 	Rule(ctx context.Context, repo, branch string) (forge.Rule, error)
@@ -116,7 +115,7 @@ var releaseWait = 15 * time.Minute
 // Queue is one branch's.
 type Queue struct {
 	C Config
-	F Forge // the queue's account: reads, and writes its status, comments and cancels (write on the repository)
+	F Forge // the queue's account: reads, and writes its status and comments (write on the repository; it may not merge, so nor cancel a merge asked for)
 	// T opens, closes and reopens the trials' check pull requests, from its own fork, into which G
 	// pushes them: an account that only reads the repository (D7), so a trial's own workflows
 	// that a pull request starts wait for a person's approval, as any fork's do. nil: F.
@@ -311,7 +310,7 @@ func (q *Queue) tick(ctx context.Context) error {
 		q.s.Main, q.s.MainTree = main, tree
 	}
 
-	// Who joins: asked to merge when checks succeed, approved, not a draft, in the order asked.
+	// Who joins: asked to merge when checks succeed since its newest push, approved, not a draft, in the order asked.
 	type cand struct {
 		p  forge.Pull
 		by string
@@ -426,7 +425,7 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 		return "", err
 	}
 	if !on {
-		return "its merge is no longer asked for (cancelled)", nil
+		return "its merge is no longer asked for as it is (cancelled, or asked for before its newest push)", nil
 	}
 	ok, err := q.F.Approved(ctx, q.C.Repo, e.Number, e.Head, q.C.Approvers, q.C.Approvals)
 	if err != nil {
@@ -477,11 +476,9 @@ func (q *Queue) endCheck(ctx context.Context, e Entry) {
 // fail takes one out that failed its check or doesn't merge, and says so on it.
 func (q *Queue) fail(ctx context.Context, i int, result, short, long string) {
 	e := q.s.Entries[i]
-	if err := q.F.CancelMerge(ctx, q.C.Repo, e.Number); err != nil {
-		q.logf("#%d: its scheduled merge can't be cancelled: %v", e.Number, err)
-	}
 	// The comment before the status: whoever is told by the status finds the comment that says why.
-	text := fmt.Sprintf("**Left the merge queue: %s.**\n\n%s\n\nWhen it is mended (a new commit, approved), ask for its merge again: \"Merge when checks succeed\".", short, long)
+	text := fmt.Sprintf("**Left the merge queue: %s.**\n\n%s\n\nIt joins again, at the end, when its merge is asked for again: after a mend, once the new commit is approved. "+
+		"The forge still shows the old request, which no longer counts: cancel it there, then ask again (\"Merge when checks succeed\"). AAE's merge_pull_request does both.", short, long)
 	if err := q.F.Comment(ctx, q.C.Repo, e.Number, text); err != nil {
 		q.logf("#%d: can't comment: %v", e.Number, err)
 	}

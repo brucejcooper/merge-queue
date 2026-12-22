@@ -4,7 +4,8 @@
 #   tests/forge.sh DIR        (prints the JSON file's path; the forge runs on: kill $(cat DIR/pid))
 # DIR is empty or missing and is the forge's whole state. The release is fetched once into
 # DIR/../forgejo-bin, its checksum checked. Accounts: bruce (an administrator, as on the real
-# forge), ann (stands for the person), aae-dev, aae-review, aae-merge; a token of each, every
+# forge), ann (stands for the person), aae-dev, aae-review, aae-merge, and the queue's two,
+# merge-queue and merge-queue-trials, restricted as on the real forge; a token of each, every
 # scope. Actions are off: the tests stand in for the repository's check.
 set -euo pipefail
 v=15.0.13 sum=6c37fb0e4aa4525391b46c8682fa86c83efa09e1bd9fb90b0acfd6e6e01321ae
@@ -54,10 +55,11 @@ write_ini
 printf '[security]\nINSTALL_LOCK = true\nSECRET_KEY = %s\nINTERNAL_TOKEN = %s\n' "$secret" "$internal" >>"$ini"
 fj migrate >"$dir/log/migrate.txt" 2>&1
 tokens=""
-for u in bruce ann aae-dev aae-review aae-merge; do
-  admin=(); [ "$u" = bruce ] && admin=(--admin)
+for u in bruce ann aae-dev aae-review aae-merge merge-queue merge-queue-trials; do
+  kind=()
+  case $u in bruce) kind=(--admin) ;; merge-queue*) kind=(--restricted) ;; esac
   fj admin user create --username "$u" --email "$u@local.invalid" --password "$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
-    --must-change-password=false "${admin[@]}" >>"$dir/log/users.txt" 2>&1
+    --must-change-password=false "${kind[@]}" >>"$dir/log/users.txt" 2>&1
   t=$(fj admin user generate-access-token --username "$u" --token-name test --scopes all --raw)
   tokens+="${tokens:+,}\"$u\":\"$t\""
 done

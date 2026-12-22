@@ -10,7 +10,9 @@ inside a batch could not be traced to its own merge.
 - **REQ-1 One queue for each protected branch.** A pull request joins at the end when it is
   approved and someone with the right to merge asks for it: "Merge when checks succeed" on the
   forge. That is how a person, Renovate and AAE's boundary all join; the queue reads the forge,
-  not anybody's tasks. Nothing is checked before it is in the queue.
+  not anybody's tasks. Nothing is checked before it is in the queue. An ask is for the commit it
+  was made for, into the branch it was made for: after a push, its merge must be asked for again,
+  because whoever let the one before go hasn't seen the new one.
 - **REQ-2 Checked as it will merge.** Each is checked as the branch will be when its turn
   comes: the branch, those ahead of it in the queue, and itself. Pipelined: the next one's check
   starts without waiting for the one ahead to finish, as many at once as the runner has slots

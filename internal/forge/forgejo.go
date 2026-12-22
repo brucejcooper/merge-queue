@@ -209,31 +209,33 @@ func (f *Forgejo) Pull(ctx context.Context, repo string, n int64) (Pull, error) 
 	return a.pull(), nil
 }
 
-// Scheduled says whether a merge is scheduled for when checks succeed ("Merge when checks
-// succeed"), by whom and since when. The forge shows it only in the timeline: its newest
-// pull_scheduled_merge or pull_cancel_scheduled_merge says (a merge ends it too).
+// Scheduled says whether the merge of a pull request as it is now is asked for ("Merge when
+// checks succeed"), by whom and since when. The forge shows it only in the timeline: its newest
+// pull_scheduled_merge or pull_cancel_scheduled_merge says (a merge ends it too). A request is for
+// the commit, and the branch it merges into, that it was made for: a push or a change of that
+// branch after it ends it, though the forge itself keeps it (design.md D8). So does closing it: a
+// push while it is closed isn't in the timeline.
+//
+// The whole timeline is read in one call, with no page asked for. By pages its end can't be told:
+// the forge takes a page of events and then leaves out those the account may not see and inline
+// review comments, so a page in the middle comes back short, or empty.
 func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool, by string, at time.Time, err error) {
-	for page := 1; page <= 40; page++ {
-		var evs []struct {
-			Type string `json:"type"`
-			User struct {
-				Login string `json:"login"`
-			} `json:"user"`
-			Created time.Time `json:"created_at"`
-		}
-		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline?limit=50&page=%d", esc(repo), n, page), nil, &evs); err != nil {
-			return false, "", time.Time{}, err
-		}
-		for _, e := range evs {
-			switch e.Type {
-			case "pull_scheduled_merge":
-				on, by, at = true, e.User.Login, e.Created
-			case "pull_cancel_scheduled_merge", "merge_pull":
-				on, by, at = false, "", time.Time{}
-			}
-		}
-		if len(evs) < 50 {
-			break
+	var evs []struct {
+		Type string `json:"type"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Created time.Time `json:"created_at"`
+	}
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
+		return false, "", time.Time{}, err
+	}
+	for _, e := range evs {
+		switch e.Type {
+		case "pull_scheduled_merge":
+			on, by, at = true, e.User.Login, e.Created
+		case "pull_cancel_scheduled_merge", "merge_pull", "pull_push", "change_target_branch", "close":
+			on, by, at = false, "", time.Time{}
 		}
 	}
 	return on, by, at, nil
@@ -425,15 +427,6 @@ func (f *Forgejo) Comments(ctx context.Context, repo string, n int64, since time
 		out = append(out, Said{ID: c.ID, User: c.User.Login, Body: c.Body, At: c.Created})
 	}
 	return out, nil
-}
-
-// CancelMerge ends a merge scheduled for when checks succeed.
-func (f *Forgejo) CancelMerge(ctx context.Context, repo string, n int64) error {
-	err := f.call(ctx, "DELETE", fmt.Sprintf("/repos/%s/pulls/%d/merge", esc(repo), n), nil, nil)
-	if Code(err) == http.StatusNotFound {
-		return nil // nothing scheduled
-	}
-	return err
 }
 
 // OpenIssue opens an issue (to tell a person something).
