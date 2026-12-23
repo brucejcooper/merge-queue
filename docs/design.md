@@ -28,9 +28,16 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    request from that branch into the branch: **the check pull request**, titled
    "merge-queue check of #N (never merged)", the trials account's own. If the forge made it
    and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
-   the repository's check (pr.yml's `concurrency`) ends the one before.
+   the repository's check (pr.yml's `concurrency`) ends the one before. A conflict with one ahead that
+   hasn't passed doesn't take it out yet (step 5), and nothing is tried behind one so held.
 5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`) is
-   `success` on its commit. A failure takes that one out: status `failure` on its head, and a
+   `success` on its commit. What goes wrong with a trial (its check fails, or in
+   step 4 it conflicts) counts against its pull request only when all those ahead of it have
+   passed, or it is at the front; a check behind can end before the one it was made on (2026-12-23:
+   #736 was thrown out for #692's fault). Until then it is **held**: it keeps its place, its status
+   stays `pending` and says so, as the page does. One ahead leaves: its trial is made again without that
+   one. Those ahead pass: it is taken out. Which it is is read again at each look, so a check
+   run again by hand counts as it then is. Taken out: status `failure` on its head, and a
    comment with the check and the part of the log that says why. The forge keeps its scheduled
    merge, which no longer counts (D8). No result in `timeout` (90 min): the check pull request is closed and opened again, so
    the check runs once more; none again: taken out, said.

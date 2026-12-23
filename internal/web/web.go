@@ -34,6 +34,8 @@ func doing(e queue.Entry, now time.Time) (string, string) {
 		return "passed: the forge merges it", ago(e.Released)
 	case e.Passed:
 		return "passed: merges when those ahead are in", ""
+	case e.Held != "":
+		return e.HeldWords(), ""
 	case e.Trial != "":
 		return "being checked as it merges", ago(e.Pushed)
 	default:
