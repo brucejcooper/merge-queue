@@ -526,8 +526,28 @@ func TestTheFirstFailsWhileTheSecondIsChecked(t *testing.T) {
 // logged is a forge that has a log for each failed check (Actions are off on the throwaway one).
 type logged struct{ Forge }
 
-func (l logged) FailureLog(ctx context.Context, repo, sha string) string {
-	return "--- FAIL: the log of " + sha
+func (l logged) FailureLog(ctx context.Context, repo, sha string) (string, error) {
+	return "--- FAIL: the log of " + sha, nil
+}
+
+// unlogged is a forge that can't give a failed check's log.
+type unlogged struct{ Forge }
+
+func (l unlogged) FailureLog(ctx context.Context, repo, sha string) (string, error) {
+	return "", fmt.Errorf("GET /repos/%s/actions/runs/1/jobs: 404 ```not found```", repo)
+}
+
+// A failed check whose log can't be read is said so on the pull request, not left out (AAE's
+// t-2489: it never once had its log, and nothing said why).
+func TestAFailureWhoseLogCantBeReadSaysSo(t *testing.T) {
+	x := newFx(t)
+	x.q.F = unlogged{x.as[account]}
+	a := x.pr("a", map[string]string{"FAIL": "a\n"}, true)
+	x.until("#a failed", func() bool { g, ok := x.gone(a); return ok && g.Result == "failed" })
+	want := "Its log couldn't be read:\n\n````\nGET /repos/" + x.repo + "/actions/runs/1/jobs: 404 ```not found```\n````\n"
+	if c := x.comments(a); !strings.Contains(c, want) || strings.Contains(c, "What the log says") {
+		t.Fatalf("comments: %s", c)
+	}
 }
 
 // held is until n, checked and found wrong, is kept in its place, saying so on the pull request.
