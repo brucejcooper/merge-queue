@@ -495,36 +495,69 @@ func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) (string, err
 	return "", last
 }
 
-// longest is how much of one line of a log is kept: git's progress is one line of thousands.
+// longest is about how much of one line of a log is kept: git's progress is one line of
+// thousands. Both its ends are: what says why may be at either.
 const longest = 500
 
-// Excerpt is the lines of a log that say why it failed (Go's FAIL and panic lines), or else its
-// end, not counting what the runner does after a step has failed (its "Post" steps).
+// What is kept after a line that names a failure: a test's message, which Go indents under its
+// name, and a panic's trace, far enough to reach the code that panicked.
+const (
+	saidOfATest  = 4
+	saidOfAPanic = 12
+)
+
+// Excerpt is the lines of a log that say why it failed: Go's FAIL, panic and FLAKY lines, each
+// with what follows that says why, the first and the last of them where they are more than most.
+// With none, it is the log's end, not counting what the runner does after a step has failed (its
+// "Post" steps).
 func Excerpt(log string, most int) string {
 	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
 	var hit []string
 	post, postFailed := 0, false
+	message, trace := 0, 0 // how many more lines of each are kept
 	for i, l := range lines {
-		if len(l) > longest {
-			l = strings.ToValidUTF8(l[:longest], "") + " [cut]"
-			lines[i] = l
-		}
-		if strings.Contains(l, "--- FAIL") || strings.HasPrefix(strings.TrimSpace(stripStamp(l)), "FAIL") || strings.Contains(l, "panic:") || strings.Contains(l, "FLAKY") {
+		bare := stripStamp(l)
+		switch {
+		case strings.Contains(l, "panic:"):
+			message, trace = 0, saidOfAPanic
 			hit = append(hit, l)
+		case strings.Contains(l, "--- FAIL"):
+			message, trace = saidOfATest, 0
+			hit = append(hit, l)
+		case strings.HasPrefix(strings.TrimSpace(bare), "FAIL") || strings.Contains(l, "FLAKY"):
+			message, trace = 0, 0
+			hit = append(hit, l)
+		case trace > 0:
+			trace--
+			hit = append(hit, l)
+		case message > 0 && (strings.HasPrefix(bare, "    ") || strings.HasPrefix(bare, "\t")):
+			message--
+			hit = append(hit, l)
+		default:
+			message = 0
 		}
 		if post == 0 && strings.Contains(l, "⭐ Run Post ") {
 			post = i
 		}
 		postFailed = postFailed || strings.Contains(l, "Failure - Post ")
 	}
-	if len(hit) == 0 || len(hit) > most {
+	switch {
+	case len(hit) == 0:
 		if post > 0 && !postFailed {
 			lines = lines[:post]
 		}
 		if len(lines) > most {
 			lines = lines[len(lines)-most:]
 		}
-		return strings.Join(lines, "\n")
+		hit = lines
+	case len(hit) > most:
+		// The first failure with its message, and the end, where they are summed up.
+		hit = slices.Concat(hit[:most/2], []string{"[…]"}, hit[len(hit)-most/2:])
+	}
+	for i, l := range hit {
+		if len(l) > longest {
+			hit[i] = strings.ToValidUTF8(l[:longest/2], "") + " [cut] " + strings.ToValidUTF8(l[len(l)-longest/2:], "")
+		}
 	}
 	return strings.Join(hit, "\n")
 }
