@@ -145,8 +145,9 @@ that left, with why.
   There a service beside it serves the two, at 16's addresses and in its shapes, and the web
   server in front of the forge routes them to it; the forge's own port, where the queue asks
   everything else, answers 404. So `logs` names where those two are asked (empty: the forge,
-  right from 16 on). The excerpt is the log's `FAIL`, `panic:` and `FLAKY` lines, each with what
-  follows that says why (a test's indented message, a panic's trace), the first and the last of
+  right from 16 on). The excerpt is the log's `FAIL`, `panic:` and `FLAKY` lines and the Go
+  compiler's (`file.go:line:column:`), each with what follows that says why (the first and last
+  three lines of a test's indented message, a panic's trace), the first and the last of
   them where there are too many; with none, the end of what ran before the runner's cleanup. A
   line past 500 bytes keeps both its ends. Until this, no comment ever
   had a log: the queue got the 404, and said nothing of it; and it read the jobs as
