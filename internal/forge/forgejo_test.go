@@ -147,3 +147,25 @@ func TestExcerptSaysWhyNotOnlyWhich(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// A test that logs before it fails keeps why it failed, and a package that doesn't compile the
+// compiler's word (review of #9): two changes that clash once merged fail like this.
+func TestExcerptKeepsTheReasonLastAndTheCompilers(t *testing.T) {
+	log := "--- FAIL: TestX (0.00s)\n"
+	for i := range 8 {
+		log += fmt.Sprintf("    x_test.go:9: step %d\n", i)
+	}
+	log += "    x_test.go:12: THE REASON\nok  \tt/other"
+	want := "--- FAIL: TestX (0.00s)\n    x_test.go:9: step 0\n    x_test.go:9: step 1\n    x_test.go:9: step 2\n[…]\n" +
+		"    x_test.go:9: step 6\n    x_test.go:9: step 7\n    x_test.go:12: THE REASON"
+	if got := Excerpt(log, 60); got != want {
+		t.Fatalf("%q; want %q", got, want)
+	}
+	// As go 1.27 printed it, its stamps as a runner writes them.
+	at := "2026-12-23T03:13:42.3205776Z "
+	build := at + "# t/b [t/b.test]\n" + at + "b/b.go:3:12: cannot use x as string value\n" + at + "\thave int\n" + at + "FAIL\tt/b [build failed]\n" + at + "done"
+	want = at + "b/b.go:3:12: cannot use x as string value\n" + at + "\thave int\n" + at + "FAIL\tt/b [build failed]"
+	if got := Excerpt(build, 60); got != want {
+		t.Fatalf("%q; want %q", got, want)
+	}
+}

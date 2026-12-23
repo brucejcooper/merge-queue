@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -499,48 +500,65 @@ func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) (string, err
 // thousands. Both its ends are: what says why may be at either.
 const longest = 500
 
-// What is kept after a line that names a failure: a test's message, which Go indents under its
-// name, and a panic's trace, far enough to reach the code that panicked.
+// What is kept after a line that names a failure: of a test's message, which Go indents under
+// its name, this many lines from each end (a test logs before it fails: why is often last); and
+// of a panic's trace, far enough to reach the code that panicked.
 const (
-	saidOfATest  = 4
+	saidOfATest  = 3
 	saidOfAPanic = 12
 )
 
-// Excerpt is the lines of a log that say why it failed: Go's FAIL, panic and FLAKY lines, each
-// with what follows that says why, the first and the last of them where they are more than most.
+// compilerSays is a line of Go's compiler or vet: a file, a line and a column.
+var compilerSays = regexp.MustCompile(`\.go:\d+:\d+: `)
+
+// Excerpt is the lines of a log that say why it failed: Go's FAIL, panic and FLAKY lines and its
+// compiler's, each with what follows that says why, the first and the last of them where they are more than most.
 // With none, it is the log's end, not counting what the runner does after a step has failed (its
 // "Post" steps).
 func Excerpt(log string, most int) string {
 	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
 	var hit []string
 	post, postFailed := 0, false
-	message, trace := 0, 0 // how many more lines of each are kept
+	trace := 0        // how many more lines of a panic's trace are kept
+	message := false  // whether the indented lines here are a failure's message
+	var said []string // that message, so far
+	tell := func() {  // the message has ended: its two ends are kept
+		if len(said) > 2*saidOfATest {
+			said = slices.Concat(said[:saidOfATest], []string{"[…]"}, said[len(said)-saidOfATest:])
+		}
+		hit, said = append(hit, said...), nil
+	}
 	for i, l := range lines {
 		bare := stripStamp(l)
+		indented := strings.HasPrefix(bare, "    ") || strings.HasPrefix(bare, "\t")
 		switch {
 		case strings.Contains(l, "panic:"):
-			message, trace = 0, saidOfAPanic
+			tell()
 			hit = append(hit, l)
-		case strings.Contains(l, "--- FAIL"):
-			message, trace = saidOfATest, 0
+			message, trace = false, saidOfAPanic
+		case strings.Contains(l, "--- FAIL") || !indented && compilerSays.MatchString(bare):
+			tell()
 			hit = append(hit, l)
+			message, trace = true, 0
 		case strings.HasPrefix(strings.TrimSpace(bare), "FAIL") || strings.Contains(l, "FLAKY"):
-			message, trace = 0, 0
+			tell()
 			hit = append(hit, l)
+			message, trace = false, 0
 		case trace > 0:
 			trace--
 			hit = append(hit, l)
-		case message > 0 && (strings.HasPrefix(bare, "    ") || strings.HasPrefix(bare, "\t")):
-			message--
-			hit = append(hit, l)
+		case message && indented:
+			said = append(said, l)
 		default:
-			message = 0
+			tell()
+			message = false
 		}
 		if post == 0 && strings.Contains(l, "⭐ Run Post ") {
 			post = i
 		}
 		postFailed = postFailed || strings.Contains(l, "Failure - Post ")
 	}
+	tell()
 	switch {
 	case len(hit) == 0:
 		if post > 0 && !postFailed {
