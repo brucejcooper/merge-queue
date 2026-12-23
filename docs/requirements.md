@@ -22,7 +22,10 @@ inside a batch could not be traced to its own merge.
   Never one before those ahead of it, and nothing is ever merged that stands for several.
 - **REQ-4 One that fails leaves alone.** A failed check or a conflict takes that one out,
   back to whoever asked, with the output, on the pull request itself. Those behind it were
-  checked with it in, so they are checked again without it.
+  checked with it in, so they are checked again without it. A failure or a conflict counts
+  against a pull request only once everything it was checked on is known to be good: it is at
+  the front, or all those ahead of it have passed. Until then it keeps its place, and the page
+  and its status say so.
 - **REQ-5 The merged tree is the checked tree.** After each merge the branch's tree is
   compared with the tree that was checked. The same: nothing is checked again. Not the same
   (somebody merged by hand), or the branch moved by anything else: the queue's checks start

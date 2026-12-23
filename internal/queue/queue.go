@@ -79,6 +79,7 @@ type Entry struct {
 	Pushed   time.Time `json:"pushed,omitempty"`
 	Retried  bool      `json:"retried,omitempty"` // its check was started again once for want of a result
 	Passed   bool      `json:"passed,omitempty"`
+	Held     string    `json:"held,omitempty"`     // what went wrong with its trial, while one ahead that is in it hasn't passed (held)
 	Released time.Time `json:"released,omitempty"` // its status set: the forge merges it
 	Said     string    `json:"said,omitempty"`     // the status text last set on it
 }
@@ -442,8 +443,30 @@ func (q *Queue) resetFrom(i int) {
 	for j := i; j < len(q.s.Entries); j++ {
 		e := &q.s.Entries[j]
 		e.Trial, e.Tree, e.OnTree, e.Passed, e.Retried, e.Pushed = "", "", "", false, false, time.Time{}
+		e.Held = ""
 		e.Released = time.Time{}
 	}
+}
+
+// held: entry i failed or conflicts, and whether that is its own fault can't be told yet, since one
+// ahead of it, that it was checked on, hasn't passed. It keeps its place, with why. If one ahead
+// leaves, it is tried again without that one (leave); if they pass, what is found wrong counts.
+// Whatever takes one out for what its trial came to asks this first (REQ-4); a check that never
+// reports needn't: the one ahead's was started before it, so has passed or run out before it.
+func (q *Queue) held(i int, why string) bool {
+	if !slices.ContainsFunc(q.s.Entries[:i], func(a Entry) bool { return !a.Passed }) {
+		return false
+	}
+	if e := &q.s.Entries[i]; e.Held != why {
+		e.Held = why
+		q.logf("#%d: %s: kept until those ahead of it have their results", e.Number, why)
+	}
+	return true
+}
+
+// HeldWords is why a held one is still in the queue, for the page and its status.
+func (e Entry) HeldWords() string {
+	return e.Held + ", but one ahead hasn't passed yet: it counts only if those ahead pass"
 }
 
 // leave takes entry i out, ends its check, and has those behind it checked again without it.
@@ -553,10 +576,14 @@ func (q *Queue) outside(ctx context.Context, main string) {
 
 // trials makes the trial of each of the first AtOnce that has none: the trial of the one
 // ahead (or the branch), with it merged in, pushed to its branch of the fork, and its check opened.
+// None is made behind one that is held: that one leaves or is made again, and so would this be.
 func (q *Queue) trials(ctx context.Context) error {
 	c := q.C
 	for i := 0; i < len(q.s.Entries) && i < max(c.AtOnce, 1); i++ {
 		e := &q.s.Entries[i]
+		if i > 0 && q.s.Entries[i-1].Held != "" {
+			return nil
+		}
 		if e.Trial != "" {
 			continue
 		}
@@ -589,6 +616,9 @@ func (q *Queue) trials(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if conflict && q.held(i, "conflicts with "+what) {
+			continue
+		}
 		if conflict {
 			long := fmt.Sprintf("It doesn't merge cleanly onto %s.", what)
 			if i > 0 {
@@ -613,6 +643,7 @@ func (q *Queue) trials(ctx context.Context) error {
 			e.Check = n
 		}
 		e.Trial, e.Tree, e.OnTree, e.Pushed, e.Passed, e.Retried = sha, tree, onTree, q.now(), false, false
+		e.Held = ""
 		q.logf("#%d's trial %s on %s pushed; checked in #%d", e.Number, short(sha), what, e.Check)
 	}
 	return nil
@@ -641,7 +672,11 @@ func (q *Queue) checks(ctx context.Context) error {
 				passed, failed = false, want+": "+s.Description
 			}
 		}
+		if failed == "" {
+			e.Held = "" // it was run again by hand
+		}
 		switch {
+		case failed != "" && q.held(i, "its check failed"):
 		case failed != "":
 			excerpt := q.F.FailureLog(ctx, c.Repo, e.Trial)
 			long := fmt.Sprintf("Its check (#%d), of it merged onto %s with those ahead of it, failed: %s.", e.Check, c.Branch, failed)
@@ -706,6 +741,8 @@ func (q *Queue) tellPlaces(ctx context.Context) {
 		switch {
 		case e.Passed:
 			say = fmt.Sprintf("in the merge queue, %d ahead: passed, merges when those ahead are in", i)
+		case e.Held != "":
+			say = fmt.Sprintf("in the merge queue, %d ahead: %s", i, e.HeldWords())
 		case e.Trial != "":
 			say = fmt.Sprintf("in the merge queue, %d ahead: being checked as it merges", i)
 		}

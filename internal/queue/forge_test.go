@@ -26,15 +26,15 @@ import (
 const checkCtx = "pr / check (pull_request_target)"
 
 type fx struct {
-	t      *testing.T
-	url    string
-	tok    map[string]string
-	repo   string // bruce/<name>
-	name   string
-	as     map[string]*forge.Forgejo
-	q      *Queue
-	file   string
-	silent map[string]bool
+	t    *testing.T
+	url  string
+	tok  map[string]string
+	repo string // bruce/<name>
+	name string
+	as   map[string]*forge.Forgejo
+	q    *Queue
+	file string
+	late map[int64]bool // the check of these gives no result yet
 }
 
 func newFx(t *testing.T) *fx {
@@ -132,7 +132,20 @@ func (x *fx) schedule(n int64) { x.t.Helper(); x.scheduleAs("ann", n) }
 func (x *fx) scheduleAs(who string, n int64) {
 	x.t.Helper()
 	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
-	x.raw(who, "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+	if err := x.ask(who, n); err != nil {
+		x.t.Fatalf("%s asks for the merge of #%d: %v", who, n, err)
+	}
+}
+
+// ask asks for a merge when checks succeed. While the forge still works out whether the pull
+// request merges (just opened, pushed, or pointed at another branch) it answers "try again later".
+func (x *fx) ask(who string, n int64) error {
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		err := x.as[who].Raw(context.Background(), "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+		if err == nil || !strings.Contains(err.Error(), "try again later") || time.Now().After(end) {
+			return err
+		}
+	}
 }
 
 // again asks for a merge whose old request the forge still keeps, as AAE's boundary does: the
@@ -141,7 +154,7 @@ func (x *fx) scheduleAs(who string, n int64) {
 func (x *fx) again(n int64) {
 	x.t.Helper()
 	path := fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n)
-	err := x.as["aae-merge"].Raw(context.Background(), "POST", path, map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+	err := x.ask("aae-merge", n)
 	if forge.Code(err) != http.StatusConflict || !strings.Contains(err.Error(), "already scheduled to auto merge") {
 		x.t.Fatalf("asked again over the old request: %v", err)
 	}
@@ -215,6 +228,10 @@ func (x *fx) ci() {
 	}
 	for _, p := range ps {
 		if !strings.HasPrefix(p.Title, "merge-queue check of") {
+			continue
+		}
+		var of int64
+		if fmt.Sscanf(p.Title, "merge-queue check of #%d", &of); x.late[of] {
 			continue
 		}
 		st, _ := x.as["bruce"].Statuses(ctx, x.repo, p.Head)
@@ -504,6 +521,114 @@ func TestTheFirstFailsWhileTheSecondIsChecked(t *testing.T) {
 		t.Fatal("d's change went in with e")
 	}
 	_ = first
+}
+
+// logged is a forge that has a log for each failed check (Actions are off on the throwaway one).
+type logged struct{ Forge }
+
+func (l logged) FailureLog(ctx context.Context, repo, sha string) string {
+	return "--- FAIL: the log of " + sha
+}
+
+// held is until n, checked and found wrong, is kept in its place, saying so on the pull request.
+func (x *fx) held(n int64, why string) Entry {
+	x.t.Helper()
+	x.until("held: "+why, func() bool { e, ok := x.entry(n); return ok && strings.HasPrefix(e.Held, why) })
+	for range 3 { // and it stays so
+		if err := x.q.Tick(context.Background()); err != nil {
+			x.t.Fatal(err)
+		}
+	}
+	e, ok := x.entry(n)
+	st, _ := x.as["bruce"].Statuses(context.Background(), x.repo, e.Head)
+	if s := st["merge-queue"]; !ok || s.State != "pending" || !strings.Contains(s.Description, "1 ahead: "+why) || !strings.Contains(s.Description, "counts only if those ahead pass") {
+		x.t.Fatalf("#%d in the queue: %v, its status %+v", n, ok, s)
+	}
+	if c := x.comments(n); c != "" {
+		x.t.Fatalf("#%d told of a failure that may not be its own: %s", n, c)
+	}
+	return e
+}
+
+// The second's check, of the first with it, fails before the first's own does (2026-12-23, AAE's
+// #736 behind #692): the fault is the first's, which leaves, and the second is checked without it.
+func TestTheSecondFailsBeforeTheFirstWhoseFaultItIs(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Timeout = time.Minute
+	a := x.pr("a", map[string]string{"FAIL": "a\n"}, true)
+	b := x.pr("b", map[string]string{"b.txt": "b\n"}, true)
+	x.late = map[int64]bool{a: true}
+	was := x.held(b, "its check failed")
+	// A restart forgets nothing of it.
+	x.q = x.queue(t.TempDir())
+	x.q.C.Timeout = time.Minute
+	if e, _ := x.entry(b); e.Held == "" || e.Trial != was.Trial {
+		t.Fatalf("after a restart: %+v", e)
+	}
+	x.late = nil
+	x.until("#a failed", func() bool { g, ok := x.gone(a); return ok && g.Result == "failed" })
+	x.until("#b checked again", func() bool { e, ok := x.entry(b); return ok && e.Trial != "" && e.Trial != was.Trial })
+	if e, _ := x.entry(b); e.Held != "" || e.Joined != was.Joined || x.has(e.Trial, "FAIL") {
+		t.Fatalf("checked again, but not without #%d, or not in its place: %+v", a, e)
+	}
+	x.until("#b merged", func() bool { return x.pull(b).Merged })
+	if x.pull(a).Merged || strings.Contains(x.comments(b), "Left the merge queue") {
+		t.Fatalf("#a merged, or #b left: %s", x.comments(b))
+	}
+}
+
+// The second's check fails before the first's passes: the fault is the second's, and it leaves then,
+// with its log.
+func TestTheSecondFailsBeforeTheFirstPasses(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Timeout = time.Minute
+	x.q.F = logged{x.as[account]}
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	b := x.pr("b", map[string]string{"FAIL": "b\n"}, true)
+	x.late = map[int64]bool{a: true}
+	was := x.held(b, "its check failed")
+	x.late = nil
+	x.until("#b failed", func() bool { g, ok := x.gone(b); return ok && g.Result == "failed" })
+	st, _ := x.as["bruce"].Statuses(context.Background(), x.repo, was.Head)
+	if c := x.comments(b); st["merge-queue"].State != "failure" || !strings.Contains(c, "Left the merge queue: its check failed") || !strings.Contains(c, "the log of "+was.Trial) {
+		t.Fatalf("status %+v, comments: %s", st["merge-queue"], c)
+	}
+	x.until("#a merged", func() bool { return x.pull(a).Merged })
+	if x.pull(b).Merged {
+		t.Fatal("#b merged")
+	}
+}
+
+// A held one whose check is run again by hand, and passes, is held no more.
+func TestAHeldOneRunAgainIsReadAgain(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Timeout = time.Minute
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	b := x.pr("b", map[string]string{"FAIL": "b\n"}, true)
+	x.late = map[int64]bool{a: true}
+	e := x.held(b, "its check failed")
+	if err := x.as["bruce"].SetStatus(context.Background(), x.repo, e.Trial, forge.Status{Context: checkCtx, State: "success", Description: "run again"}); err != nil {
+		t.Fatal(err)
+	}
+	x.until("#b passed", func() bool { e, ok := x.entry(b); return ok && e.Passed && e.Held == "" })
+	x.late = nil
+	x.until("both merged", func() bool { return x.pull(a).Merged && x.pull(b).Merged })
+}
+
+// One that conflicts with the one ahead is kept too until that one has its result: it fails, and
+// the second, which merges onto main as it is, goes in.
+func TestAConflictWithOneThatFailsIsNoFault(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Timeout = time.Minute
+	a := x.pr("a", map[string]string{"FAIL": "a\n", "same.txt": "a\n"}, true)
+	b := x.pr("b", map[string]string{"same.txt": "b\n"}, true)
+	x.late = map[int64]bool{a: true}
+	x.held(b, "conflicts with main + #")
+	x.late = nil
+	x.until("#b merged", func() bool { return x.pull(b).Merged })
+	if g, _ := x.gone(a); g.Result != "failed" || strings.Contains(x.comments(b), "Left the merge queue") {
+		t.Fatalf("#a %+v; #b: %s", g, x.comments(b))
+	}
 }
 
 func TestAConflictLeaves(t *testing.T) {
