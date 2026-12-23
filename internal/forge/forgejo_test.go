@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -99,12 +100,50 @@ func TestExcerptEndsAtTheStepThatFailed(t *testing.T) {
 	if want := "TestIt begins with no t.Parallel()\n⚙️ [runner]: RUN exit status 1"; got != want {
 		t.Fatalf("%q; want %q", got, want)
 	}
-	if got := Excerpt(failed+post, 60); len(got) > longest+200 || !strings.Contains(got, " [cut]\n") {
+	if got := Excerpt(failed+post, 60); len(got) > longest+200 || !strings.Contains(got, " [cut] ") {
 		t.Fatalf("a line not cut: %d bytes: %q", len(got), got)
 	}
 	// A step of the cleanup that fails is what says why.
 	bad := failed + "⭐ Run Post actions/cache@v4\nno space left\n  ❌  Failure - Post actions/cache@v4\n"
 	if got := Excerpt(bad, 60); !strings.Contains(got, "no space left") {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A test that failed is named with what it said, and a panic with where it was: not only which
+// (review of #8). The lines are of AAE's runs 8960 and 8919.
+func TestExcerptSaysWhyNotOnlyWhich(t *testing.T) {
+	at := func(lines ...string) string {
+		for i, l := range lines {
+			lines[i] = "2026-12-23T03:13:42.3205776Z " + l
+		}
+		return strings.Join(lines, "\n")
+	}
+	got := Excerpt(at("scheduler: recovering", "--- FAIL: TestLook (30.03s)",
+		"    allowance_hold_test.go:414: timed out after 30s waiting for the VM being made",
+		"scheduler: closed", "    not the test's", "FAIL"), 60)
+	want := at("--- FAIL: TestLook (30.03s)",
+		"    allowance_hold_test.go:414: timed out after 30s waiting for the VM being made", "FAIL")
+	if got != want {
+		t.Fatalf("%q; want %q", got, want)
+	}
+	trace := []string{"--- FAIL: TestNews (0.00s)", "panic: runtime error: invalid memory address", "[signal SIGSEGV]", "",
+		"goroutine 8 [running]:", "testing.tRunner.func1.2()", "\ttesting.go:2125", "testing.tRunner.func1()", "\ttesting.go:2128",
+		"panic()", "\tpanic.go:860", "aae/internal/scheduler.(*task).said()", "\tnews.go:12", "more", "and more"}
+	if got := Excerpt(at(trace...), 60); !strings.Contains(got, "news.go:12") || strings.Contains(got, "and more") {
+		t.Fatalf("%q", got)
+	}
+	// More than fit: the first, with its message, and the last.
+	var many []string
+	for i := range 30 {
+		many = append(many, fmt.Sprintf("--- FAIL: Test%d (0.00s)", i), fmt.Sprintf("    x_test.go:%d: broke", i))
+	}
+	got = Excerpt(at(append(many, "FLAKY the last")...), 10)
+	if l := strings.Split(got, "\n"); len(l) != 11 || !strings.Contains(l[1], "x_test.go:0: broke") || l[5] != "[…]" || !strings.Contains(l[10], "FLAKY the last") {
+		t.Fatalf("%q", got)
+	}
+	// A failure far along a long line is still found, and still there once it is cut.
+	if got := Excerpt("start\n"+strings.Repeat("x", 600)+" panic: boom", 60); !strings.HasSuffix(got, "panic: boom") || strings.Contains(got, "start") {
 		t.Fatalf("%q", got)
 	}
 }
