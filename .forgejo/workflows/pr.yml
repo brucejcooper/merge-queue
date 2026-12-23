@@ -31,9 +31,18 @@ jobs:
           # here unless told. What it warns of isn't so: the forge gives a
           # fork's job a token that only reads, and there are no secrets.
           allow-unsafe-pr-checkout: true
-      # The log has an end: the forge holds a job's log in memory.
+      # The log has an end: the forge holds a job's log in memory. What cuts it reads on past
+      # it, so the check ends with its own status; with `head` it died of its log (SIGPIPE).
       - shell: bash
         run: |
           nix shell --inputs-from . nixpkgs#go nixpkgs#git nixpkgs#curl nixpkgs#python3 -c tests/check.sh 2>&1 |
-            head -n 50000 | head -c 2000000
-          exit "${PIPESTATUS[0]}"
+            LC_ALL=C awk '
+              /^removing stale link from|^deleting .\/nix\/store\// { swept++; next } # Nix, short of space
+              { $0 = substr($0, 1, 10000) }
+              !past && ++n <= 49000 && (size += length($0) + 1) <= 1700000 { print; fflush(); next }
+              { past = 1; last[left++ % 200] = substr($0, 1, 1000) }
+              END {
+                if (left > 200) print "... (the log is past its limit: " left - 200 " lines left out; the last 200 follow)"
+                for (i = (left > 200 ? left - 200 : 0); i < left; i++) print last[i % 200]
+                if (swept) print "(Nix collected its store meanwhile: " swept " lines of what it removed left out)"
+              }'
