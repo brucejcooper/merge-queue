@@ -42,6 +42,10 @@ service. `account` has write on each repository (it sets the status); `trials_ac
 reads, and its fork holds the trials and their check pull requests (design.md D7). The
 repository's own check must run on pull requests from that fork.
 
+`logs` (`services.merge-queue.logs`) says where a failed check's log is asked, with the queue's
+token: a forge of Forgejo 16 or later has the calls itself (leave it out); on 15, name whatever
+serves them (design.md D9).
+
 ## The override
 
 When the queue itself is broken, one named pull request may go in without its check:

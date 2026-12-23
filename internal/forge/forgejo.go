@@ -52,10 +52,18 @@ type Said struct {
 type Forgejo struct {
 	URL   string // https://git.example.org
 	Token string
-	HC    *http.Client
+	// Logs is where a run's jobs and a job's log are asked (design.md D9): the two calls
+	// Forgejo 16 has and 15 hasn't. Empty: URL. It is given the token too.
+	Logs string
+	HC   *http.Client
 }
 
 func (f *Forgejo) call(ctx context.Context, method, path string, in, out any) error {
+	return f.callAt(ctx, f.URL, method, path, in, out)
+}
+
+// callAt is call, asked of the API at base.
+func (f *Forgejo) callAt(ctx context.Context, base, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -64,7 +72,7 @@ func (f *Forgejo) call(ctx context.Context, method, path string, in, out any) er
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(f.URL, "/")+"/api/v1"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+"/api/v1"+path, body)
 	if err != nil {
 		return err
 	}
@@ -434,8 +442,9 @@ func (f *Forgejo) OpenIssue(ctx context.Context, repo, title, body string) error
 	return f.call(ctx, "POST", "/repos/"+esc(repo)+"/issues", map[string]string{"title": title, "body": body}, nil)
 }
 
-// FailureLog is the end of the log of a failed job of the newest workflow run on a commit, or "".
-func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) string {
+// FailureLog is the part that says why (Excerpt) of the log of a failed job of a failed
+// workflow run on a commit, or why it can't be had: never neither, so that it is said.
+func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) (string, error) {
 	var rs struct {
 		Runs []struct {
 			ID     int64  `json:"id"`
@@ -444,45 +453,74 @@ func (f *Forgejo) FailureLog(ctx context.Context, repo, sha string) string {
 		} `json:"workflow_runs"`
 	}
 	// page: without one Forgejo 15 ignores limit and lists every run.
-	if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&page=1&limit=20", esc(repo), url.QueryEscape(sha)), nil, &rs) != nil {
-		return ""
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs?head_sha=%s&page=1&limit=20", esc(repo), url.QueryEscape(sha)), nil, &rs); err != nil {
+		return "", err
 	}
+	logs := f.Logs
+	if logs == "" {
+		logs = f.URL
+	}
+	var last error
 	for _, r := range rs.Runs {
 		if r.SHA != sha || r.Status != "failure" {
 			continue
 		}
-		var js struct {
-			Jobs []struct {
-				ID     int64  `json:"id"`
-				Status string `json:"status"`
-			} `json:"jobs"`
+		// A bare list, as Forgejo 16 gives it.
+		var jobs []struct {
+			ID     int64  `json:"id"`
+			Status string `json:"status"`
 		}
-		if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d/jobs", esc(repo), r.ID), nil, &js) != nil {
-			return ""
+		if err := f.callAt(ctx, logs, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d/jobs", esc(repo), r.ID), nil, &jobs); err != nil {
+			return "", err
 		}
-		for _, j := range js.Jobs {
+		for _, j := range jobs {
 			if j.Status != "failure" {
 				continue
 			}
 			var log string
-			if f.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", esc(repo), j.ID), nil, &log) == nil {
-				return Excerpt(log, 60)
+			err := f.callAt(ctx, logs, "GET", fmt.Sprintf("/repos/%s/actions/jobs/%d/logs", esc(repo), j.ID), nil, &log)
+			switch {
+			case err != nil:
+				last = err
+			case strings.TrimSpace(log) == "":
+				last = fmt.Errorf("job %d's log is empty", j.ID)
+			default:
+				return Excerpt(log, 60), nil
 			}
 		}
 	}
-	return ""
+	if last == nil {
+		last = fmt.Errorf("the forge lists no failed job of a failed run on %s", sha)
+	}
+	return "", last
 }
 
-// Excerpt is the lines of a log that say why it failed (Go's FAIL and panic lines), or else its end.
+// longest is how much of one line of a log is kept: git's progress is one line of thousands.
+const longest = 500
+
+// Excerpt is the lines of a log that say why it failed (Go's FAIL and panic lines), or else its
+// end, not counting what the runner does after a step has failed (its "Post" steps).
 func Excerpt(log string, most int) string {
 	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
 	var hit []string
-	for _, l := range lines {
+	post, postFailed := 0, false
+	for i, l := range lines {
+		if len(l) > longest {
+			l = strings.ToValidUTF8(l[:longest], "") + " [cut]"
+			lines[i] = l
+		}
 		if strings.Contains(l, "--- FAIL") || strings.HasPrefix(strings.TrimSpace(stripStamp(l)), "FAIL") || strings.Contains(l, "panic:") || strings.Contains(l, "FLAKY") {
 			hit = append(hit, l)
 		}
+		if post == 0 && strings.Contains(l, "⭐ Run Post ") {
+			post = i
+		}
+		postFailed = postFailed || strings.Contains(l, "Failure - Post ")
 	}
 	if len(hit) == 0 || len(hit) > most {
+		if post > 0 && !postFailed {
+			lines = lines[:post]
+		}
 		if len(lines) > most {
 			lines = lines[len(lines)-most:]
 		}

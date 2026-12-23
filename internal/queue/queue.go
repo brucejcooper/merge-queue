@@ -34,7 +34,7 @@ type Forge interface {
 	ReopenPull(ctx context.Context, repo string, n int64) error
 	Comment(ctx context.Context, repo string, n int64, text string) error
 	OpenIssue(ctx context.Context, repo, title, body string) error
-	FailureLog(ctx context.Context, repo, sha string) string
+	FailureLog(ctx context.Context, repo, sha string) (string, error)
 	Rule(ctx context.Context, repo, branch string) (forge.Rule, error)
 }
 
@@ -678,10 +678,12 @@ func (q *Queue) checks(ctx context.Context) error {
 		switch {
 		case failed != "" && q.held(i, "its check failed"):
 		case failed != "":
-			excerpt := q.F.FailureLog(ctx, c.Repo, e.Trial)
 			long := fmt.Sprintf("Its check (#%d), of it merged onto %s with those ahead of it, failed: %s.", e.Check, c.Branch, failed)
-			if excerpt != "" {
-				long += "\n\nWhat the log says:\n\n```\n" + excerpt + "\n```"
+			if excerpt, err := q.F.FailureLog(ctx, c.Repo, e.Trial); err != nil {
+				q.logf("#%d: its check's log can't be read: %v", e.Number, err)
+				long += "\n\nIts log couldn't be read:\n\n" + fenced(err.Error())
+			} else {
+				long += "\n\nWhat the log says:\n\n" + fenced(excerpt)
 			}
 			q.fail(ctx, i, "failed", "its check failed as it merges", long)
 			i--
@@ -703,6 +705,15 @@ func (q *Queue) checks(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// fenced is text as a code block whatever it holds: its fence is longer than any in it.
+func fenced(text string) string {
+	fence := "```"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+	return fence + "\n" + text + "\n" + fence
 }
 
 // release lets the forge merge the first, once it passed on the branch as it is.

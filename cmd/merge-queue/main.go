@@ -27,6 +27,7 @@ import (
 
 type config struct {
 	Forge     string `json:"forge"`      // https://git.example.org
+	Logs      string `json:"logs"`       // where a failed check's log is asked (design.md D9); empty: forge
 	TokenFile string `json:"token_file"` // the queue account's token
 	Account   string `json:"account"`    // the queue account: write on each repository, for its status
 	// The trials' account, which only reads each repository: its fork holds the trials, and their
@@ -70,7 +71,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("timeout: %v", err)
 	}
-	f := &forge.Forgejo{URL: c.Forge, Token: token}
+	f := &forge.Forgejo{URL: c.Forge, Logs: c.Logs, Token: token}
 	var tf *forge.Forgejo
 	trialsToken, trialsAccount := token, c.Account
 	if c.TrialsAccount != "" {

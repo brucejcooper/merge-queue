@@ -21,7 +21,8 @@ inside a batch could not be traced to its own merge.
   request is merged, by its own merge commit, and the forge shows it merged. Then the next.
   Never one before those ahead of it, and nothing is ever merged that stands for several.
 - **REQ-4 One that fails leaves alone.** A failed check or a conflict takes that one out,
-  back to whoever asked, with the output, on the pull request itself. Those behind it were
+  back to whoever asked, with the output, on the pull request itself; where the output can't be
+  had, why not is said there instead. Those behind it were
   checked with it in, so they are checked again without it. A failure or a conflict counts
   against a pull request only once everything it was checked on is known to be good: it is at
   the front, or all those ahead of it have passed. Until then it keeps its place, and the page

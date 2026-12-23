@@ -38,7 +38,8 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    stays `pending` and says so, as the page does. One ahead leaves: its trial is made again without that
    one. Those ahead pass: it is taken out. Which it is is read again at each look, so a check
    run again by hand counts as it then is. Taken out: status `failure` on its head, and a
-   comment with the check and the part of the log that says why. The forge keeps its scheduled
+   comment with the check and the part of the log that says why, or why the log couldn't be read
+   (D9). The forge keeps its scheduled
    merge, which no longer counts (D8). No result in `timeout` (90 min): the check pull request is closed and opened again, so
    the check runs once more; none again: taken out, said.
 6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
@@ -138,6 +139,19 @@ that left, with why.
   it asks; a person does it by the button on the forge's page. A merge asked for in the moment
   between a push and the forge noting it in the timeline counts as before the push: ask again.
 
+- **D9 Where a failed check's log is asked, and that it is said when there is none** (2026-12-23,
+  AAE's t-2489). A run's jobs (a bare list) and a job's whole log are two calls Forgejo has from
+  16: `GET .../actions/runs/{run}/jobs` and `.../actions/jobs/{job}/logs`. The real forge is 15.
+  There a service beside it serves the two, at 16's addresses and in its shapes, and the web
+  server in front of the forge routes them to it; the forge's own port, where the queue asks
+  everything else, answers 404. So `logs` names where those two are asked (empty: the forge,
+  right from 16 on). The excerpt is the log's `FAIL`, `panic:` and `FLAKY` lines, or else the end
+  of what ran before the runner's cleanup, each line cut at 500 bytes. Until this, no comment ever
+  had a log: the queue got the 404, and said nothing of it; and it read the jobs as
+  `{"jobs": []}`, which no Forgejo gives. The calls were written as supposed, and only stood in
+  for in the tests (Actions are off on the throwaway forge). So a log that can't be read is said,
+  on the pull request and in the journal, and the replies the tests give are copies of real ones.
+
 ## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
 
 - With `merge-queue` required, `apply_to_admins` and push off: a merging account's merge is
@@ -149,6 +163,9 @@ that left, with why.
   anyone who may merge into the branch (its merge whitelist), else 403. Asked while one is
   scheduled, by anyone: 409, "already scheduled to auto merge when checks succeed". Once `merge-queue` is set to
   `success`, the forge merges within seconds, as whoever asked.
+- Forgejo 15 has no call for a run's jobs or a job's log (404; D9). A `pull_request_target` run's
+  `commit_sha` in `GET /actions/runs` is the pull request's head: for a check pull request, the
+  trial.
 - The timeline needs a token with `read:issue`. It is read whole, with no page asked for. Asked
   for by pages, its end can't be told: the forge takes a page of 50 and then leaves out inline
   review comments and references from repositories the account can't read, so a page in the

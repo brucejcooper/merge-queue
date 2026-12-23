@@ -5,7 +5,7 @@ self:
 let
   cfg = config.services.merge-queue;
   json = pkgs.writeText "merge-queue.json" (builtins.toJSON {
-    inherit (cfg) forge account listen page queues;
+    inherit (cfg) forge logs account listen page queues;
     token_file = "/run/credentials/merge-queue.service/token";
     trials_account = cfg.trialsAccount;
     trials_token_file = "/run/credentials/merge-queue.service/trials-token";
@@ -23,6 +23,7 @@ in
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
     };
     forge = lib.mkOption { type = lib.types.str; description = "The forge's URL."; };
+    logs = lib.mkOption { type = lib.types.str; default = ""; description = "Where a failed check's jobs and log are asked, with the queue account's token: Forgejo 16's two calls (docs/design.md D9). Empty: the forge's URL."; };
     account = lib.mkOption { type = lib.types.str; default = "merge-queue"; };
     tokenFile = lib.mkOption { type = lib.types.str; description = "The queue account's token (write on each repository), readable by root."; };
     trialsAccount = lib.mkOption { type = lib.types.str; default = "merge-queue-trials"; description = "The account that only reads each repository; its fork holds the trials (design.md D7)."; };
