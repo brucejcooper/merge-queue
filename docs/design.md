@@ -46,6 +46,11 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    `merge-queue`: `success` on its own head, saying what it passed as and where. The forge's
    own scheduled merge then merges it, as whoever asked, by its own merge commit. Not merged in
    15 min: taken out, said, with whose request for changes the forge still counts, if one is.
+   **None leaves with that `success`:** the forge keeps a request to merge through a closing, a
+   draft and any time, so it would merge one that has left as soon as nothing else stopped it, past the queue
+   and unchecked on what the branch is by then. So whatever takes one out (closed, a draft, a request for changes, its
+   time, a check that fails after the branch has moved), its status is taken back first (`Entry.Green`, `takeBack`). While the forge
+   doesn't take that call, it keeps its place and the next look tries again.
 7. **Merged.** Its merge commit's tree is compared with its trial's. The same: the branch is
    what was checked, and those behind stand as they were made (no check again). Not the same:
    they are made again on the branch. A comment on it says what it was checked as, and where.
@@ -169,8 +174,7 @@ that left, with why.
     begun, for one with line comments the first of them; sending it moves `updated_at`.
 
   One already in the queue leaves. One that was let go, and that the forge hasn't merged yet, is stopped: its status
-  is taken back. Until the forge has taken that call it stays in the queue, and so does one whose time to merge is up:
-  one that left with its `success` would merge all the same.
+  is taken back (step 6).
   A request is settled by a newer commit, approved after it, or by its giver's approval, or by its
   dismissal. Whose it is is said on the pull request, by a comment and the status `failure`, once each time the merge
   is asked for. The pull request joins by itself when the request is lifted; one that was stopped is asked for again.
