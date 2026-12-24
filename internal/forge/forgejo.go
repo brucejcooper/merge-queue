@@ -250,60 +250,64 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 	return on, by, at, nil
 }
 
-// Approved: of the reviews by the approvers, at least want are approvals of head, none of them
-// dismissed or stale, and none asks for changes on head.
-func (f *Forgejo) Approved(ctx context.Context, repo string, n int64, head string, approvers []string, want int) (bool, error) {
-	var rs []struct {
-		User struct {
-			Login string `json:"login"`
-		} `json:"user"`
-		State     string `json:"state"`
-		Commit    string `json:"commit_id"`
-		Stale     bool   `json:"stale"`
-		Dismissed bool   `json:"dismissed"`
+// Review is a verdict on a pull request: an approval, or a request for changes.
+type Review struct {
+	ID       int64
+	User     string
+	Approves bool // else it asks for changes
+	Commit   string
+	At       time.Time // when it was given
+	Stale    bool      // the branch was pushed to since
+	Official bool      // the forge counts it, in the branch's protection
+	Gone     bool      // an approval that was dismissed: by a push, or by its giver's next review
+}
+
+// Reviews are a pull request's verdicts, in the order they were begun: not a comment, a draft, or a
+// request for changes that is dismissed. A push dismisses approvals (where the protection says so),
+// never a request for changes: that one is only marked stale, and stays official until its giver
+// reviews again or it is dismissed (Forgejo 15, models/issues/review.go).
+//
+// All are read, to a page with none: the forge takes a page of 50 and then leaves out other
+// people's drafts, so a short page isn't the last.
+func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, error) {
+	var out []Review
+	for page := 1; page <= 50; page++ {
+		var rs []struct {
+			ID   int64 `json:"id"`
+			User struct {
+				Login string `json:"login"`
+			} `json:"user"`
+			State     string    `json:"state"`
+			Commit    string    `json:"commit_id"`
+			Begun     time.Time `json:"submitted_at"`
+			Updated   time.Time `json:"updated_at"`
+			Stale     bool      `json:"stale"`
+			Official  bool      `json:"official"`
+			Dismissed bool      `json:"dismissed"`
+		}
+		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=50&page=%d", esc(repo), n, page), nil, &rs); err != nil {
+			return nil, err
+		}
+		if len(rs) == 0 {
+			return out, nil
+		}
+		for _, r := range rs {
+			v := Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.Begun, Stale: r.Stale, Official: r.Official, Gone: r.Dismissed}
+			if !v.Approves {
+				if r.State != "REQUEST_CHANGES" || r.Dismissed {
+					continue
+				}
+				// submitted_at is when the review was begun, for one written as a draft its first line
+				// comment: sending it moves updated_at alone (and no push or later comment does). An
+				// approval's isn't used: its dismissal moves it too.
+				if r.Updated.After(v.At) {
+					v.At = r.Updated
+				}
+			}
+			out = append(out, v)
+		}
 	}
-	type review = struct {
-		User struct {
-			Login string `json:"login"`
-		} `json:"user"`
-		State     string `json:"state"`
-		Commit    string `json:"commit_id"`
-		Stale     bool   `json:"stale"`
-		Dismissed bool   `json:"dismissed"`
-	}
-	for page := 1; page <= 20; page++ { // a page holds 50 at most, whatever is asked
-		var one []review
-		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=50&page=%d", esc(repo), n, page), nil, &one); err != nil {
-			return false, err
-		}
-		rs = append(rs, one...)
-		if len(one) < 50 {
-			break
-		}
-	}
-	last := map[string]string{}
-	for _, r := range rs {
-		ok := false
-		for _, a := range approvers {
-			ok = ok || strings.EqualFold(a, r.User.Login)
-		}
-		if !ok || r.Dismissed || (r.State != "APPROVED" && r.State != "REQUEST_CHANGES") {
-			continue
-		}
-		if r.Commit != head || r.Stale {
-			delete(last, strings.ToLower(r.User.Login))
-			continue
-		}
-		last[strings.ToLower(r.User.Login)] = r.State
-	}
-	got := 0
-	for _, s := range last {
-		if s == "REQUEST_CHANGES" {
-			return false, nil
-		}
-		got++
-	}
-	return got >= want, nil
+	return nil, fmt.Errorf("#%d has more reviews than can be read", n) // never "none asks for changes" for want of reading
 }
 
 // Statuses are a commit's newest status for each context.

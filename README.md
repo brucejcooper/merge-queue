@@ -37,6 +37,10 @@ The queue's page says where it is, and so does the pull request's `merge-queue` 
 }
 ```
 
+A queue's `block_on_rejected_reviews: true` says that its branch's protection has that set, which the
+queue's account can't read: any request for changes the forge still counts then keeps a pull request
+out, of an older commit too (design.md D10). Leave it out where the protection doesn't block.
+
 The NixOS module (`nixosModules.default`, `services.merge-queue`) writes it and runs the
 service. `account` has write on each repository (it sets the status); `trials_account` only
 reads, and its fork holds the trials and their check pull requests (design.md D7). The
