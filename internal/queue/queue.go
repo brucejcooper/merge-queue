@@ -161,13 +161,7 @@ func (q *Queue) Load() error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(b, &q.s); err != nil {
-		return err
-	}
-	for i := range q.s.Entries { // let go by a version that didn't keep Green
-		q.s.Entries[i].Green = q.s.Entries[i].Green || !q.s.Entries[i].Released.IsZero()
-	}
-	return nil
+	return json.Unmarshal(b, &q.s)
 }
 
 func (q *Queue) save() error {
@@ -294,8 +288,6 @@ func (q *Queue) tick(ctx context.Context) error {
 		case stop != "":
 			if q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") {
 				i--
-			} else {
-				unread[e.Number] = true
 			}
 		case why != "":
 			if q.takeBack(ctx, i, why) {
