@@ -12,25 +12,36 @@ import (
 
 // weigh is what a pull request's reviews come to (docs/design.md, D10): whether as many approvers
 // as are needed approve its newest commit, and the requests for changes that hold it. An
-// approver's holds it when it is of the newest commit, or was given since the merge was asked for,
-// whatever commit it is of: whoever let it go hadn't seen it. One of an older commit, from before
-// that, is settled: the approval of the newest commit, and the asking for its merge, came after it.
+// approver's holds it when it is of the newest commit, or, whatever commit it is of, was given since
+// that one was first approved by another, who hadn't seen it. One from before that is
+// settled by the approval, and by whoever asked for the merge on it.
 // But where the branch's protection blocks on them (Blocks), each that the forge counts holds it:
 // the forge wouldn't merge it.
-func (c Config) weigh(rs []forge.Review, head string, asked time.Time) (approved bool, against []forge.Review) {
-	last := map[string]forge.Review{} // each one's latest verdict
+func (c Config) weigh(rs []forge.Review, head string) (approved bool, against []forge.Review) {
+	counts := func(r forge.Review) bool {
+		return slices.ContainsFunc(c.Approvers, func(a string) bool { return strings.EqualFold(a, r.User) })
+	}
+	last := map[string]forge.Review{} // each one's latest verdict that stands
 	for _, r := range rs {
-		last[strings.ToLower(r.User)] = r
+		if !r.Gone {
+			last[strings.ToLower(r.User)] = r
+		}
+	}
+	// seen: nobody approved the commit before the request. An approval that its giver's next one took
+	// the place of counts here too: the first is when the commit was looked at.
+	seen := func(r forge.Review) bool {
+		return !slices.ContainsFunc(rs, func(a forge.Review) bool {
+			return a.Approves && a.Commit == head && counts(a) && !strings.EqualFold(a.User, r.User) && !r.At.Before(a.At)
+		})
 	}
 	got := 0
 	for _, r := range last {
-		counts := slices.ContainsFunc(c.Approvers, func(a string) bool { return strings.EqualFold(a, r.User) })
 		switch {
 		case r.Approves:
-			if counts && r.Commit == head && !r.Stale {
+			if counts(r) && r.Commit == head && !r.Stale {
 				got++
 			}
-		case counts && (r.Commit == head || !r.At.Before(asked)), c.Blocks && r.Official:
+		case counts(r) && (r.Commit == head || !seen(r)), c.Blocks && r.Official:
 			against = append(against, r)
 		}
 	}
@@ -67,7 +78,7 @@ func (q *Queue) sayAgainst(ctx context.Context, p forge.Pull, asked time.Time, a
 		case q.C.Blocks:
 			long += fmt.Sprintf("%s asked for changes to %s, an older commit. The forge keeps that through every push, and the protection of %s blocks on it, so the forge wouldn't merge this one. Only %s settles it, by another review", r.User, short(r.Commit), q.C.Branch, r.User)
 		default:
-			long += fmt.Sprintf("%s asked for changes (to %s, an older commit) after the merge was asked for, so whoever let this commit go hadn't seen it. A newer commit settles that, once it is approved and its merge asked for; or %s does, by approving this one", r.User, short(r.Commit), r.User)
+			long += fmt.Sprintf("%s asked for changes (to %s, an older commit) after this commit was approved, so whoever approved it hadn't seen that. A newer commit settles that, once it is approved and its merge asked for; or %s does, by approving this one", r.User, short(r.Commit), r.User)
 		}
 		long += ", or an administrator, by dismissing the request.\n\n"
 	}

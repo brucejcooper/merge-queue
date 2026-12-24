@@ -14,7 +14,10 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,7 +210,7 @@ func (x *fx) staysOut(n int64) {
 	x.t.Helper()
 	p := x.pull(n)
 	rs, err := x.q.F.Reviews(context.Background(), x.repo, n)
-	if ok, against := x.q.C.weigh(rs, p.Head, time.Now()); err != nil || !ok || len(against) > 0 {
+	if ok, against := x.q.C.weigh(rs, p.Head); err != nil || !ok || len(against) > 0 {
 		x.t.Fatalf("#%d isn't approved at %s (%v, %v): that it stays out would show nothing", n, p.Head, against, err)
 	}
 	for range 3 {
@@ -947,7 +950,7 @@ func TestARequestForChangesHoldsItsCommit(t *testing.T) {
 }
 
 // Given after the merge was asked for, a request for changes ends its stay, though it is of an older
-// commit (the page it was written on hadn't the newest): whoever let it go hadn't seen it. Mended
+// commit (the page it was written on hadn't the newest): whoever approved this one hadn't seen it. Mended
 // again, it goes in.
 func TestARequestForChangesAfterTheMergeWasAskedForHoldsIt(t *testing.T) {
 	x := newFx(t)
@@ -959,7 +962,7 @@ func TestARequestForChangesAfterTheMergeWasAskedForHoldsIt(t *testing.T) {
 	x.until("#l is checked", func() bool { e, _ := x.entry(l); return e.Check != 0 })
 	time.Sleep(1100 * time.Millisecond)
 	x.review("ann", l, "REQUEST_CHANGES", seen, "wait")
-	x.isHeld(l, 1, "after the merge was asked for")
+	x.isHeld(l, 1, "after this commit was approved")
 	if g, ok := x.gone(l); !ok || !strings.Contains(g.Why, "ann's request for changes") {
 		t.Fatalf("it left: %+v", g)
 	}
@@ -970,6 +973,93 @@ func TestARequestForChangesAfterTheMergeWasAskedForHoldsIt(t *testing.T) {
 	x.q.Tick(context.Background())
 	if _, in := x.entry(l); !in {
 		t.Fatal("mended and asked for again, it didn't join")
+	}
+}
+
+// sendFromThePage sends who's draft review of an older commit as the forge's own page does, opened
+// at that commit: it stays of that commit (the API moves it to the newest).
+func (x *fx) sendFromThePage(who string, n int64, commit, body string) {
+	x.t.Helper()
+	const password = "only-for-this-test-1"
+	x.raw("bruce", "PATCH", "/admin/users/"+who, map[string]any{"login_name": who, "source_id": 0, "password": password}, nil)
+	jar, _ := cookiejar.New(nil)
+	hc := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+	for _, f := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/user/login", url.Values{"user_name": {who}, "password": {password}}},
+		{fmt.Sprintf("/%s/pulls/%d/files/reviews/submit", x.repo, n), url.Values{"type": {"reject"}, "content": {body}, "commit_id": {commit}}},
+	} {
+		resp, err := hc.PostForm(x.url+f.path, f.form)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			x.t.Fatalf("%s: %s", f.path, resp.Status)
+		}
+	}
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
+	if i := slices.IndexFunc(rs, func(r forge.Review) bool { return r.User == who && !r.Approves && r.Commit == commit }); err != nil || i < 0 {
+		x.t.Fatalf("not sent as of %s: %+v %v", commit, rs, err)
+	}
+}
+
+// So does one begun before all that and sent after it: with line comments, the forge has a review's
+// submitted_at from the first of them.
+func TestARequestForChangesCountsFromWhenItWasSent(t *testing.T) {
+	x := newFx(t)
+	d := x.pr("d", map[string]string{"SILENT": "x\n", "d.txt": "d\n"}, false)
+	seen := x.pull(d).Head
+	x.raw("ann", "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, d), map[string]any{"event": "PENDING", "body": "wait", "commit_id": seen, "comments": []map[string]any{{"path": "d.txt", "new_position": 1, "body": "why?"}}}, nil)
+	time.Sleep(1100 * time.Millisecond)
+	x.push(d, "d", "more.txt", "more\n")
+	x.approve(d)
+	x.schedule(d)
+	x.until("#d in, a draft holding nothing", func() bool { _, ok := x.entry(d); return ok })
+	time.Sleep(1100 * time.Millisecond)
+	x.sendFromThePage("ann", d, seen, "wait")
+	x.isHeld(d, 1, "after this commit was approved")
+}
+
+// Given after the newest commit was approved, and before its merge is asked for, it holds too: the
+// one who approved hadn't seen it. That the same account approves once more (AAE's judge, posted as
+// its reviewer), which dismisses its first approval, changes nothing.
+func TestARequestForChangesAfterTheApprovalHoldsIt(t *testing.T) {
+	x := newFx(t)
+	g := x.pr("g", map[string]string{"g.txt": "g\n"}, false)
+	seen := x.pull(g).Head
+	x.push(g, "g", "more.txt", "more\n")
+	x.approve(g)
+	time.Sleep(1100 * time.Millisecond)
+	x.review("ann", g, "REQUEST_CHANGES", seen, "wait")
+	time.Sleep(1100 * time.Millisecond)
+	x.approve(g)
+	x.schedule(g)
+	x.isHeld(g, 1, "after this commit was approved")
+}
+
+// One given once it was let go stops it while the forge hasn't merged it: its status is taken back.
+func TestARequestForChangesStopsOneLetGo(t *testing.T) {
+	x := newFx(t)
+	x.blocks(false) // so that the forge doesn't merge it at once
+	r := x.pr("r", map[string]string{"r.txt": "r\n"}, false)
+	x.review("ann", r, "REQUEST_CHANGES", "", "not like this")
+	x.push(r, "r", "mended.txt", "mended\n")
+	x.approve(r)
+	x.schedule(r)
+	x.until("#r let go", func() bool { e, _ := x.entry(r); return !e.Released.IsZero() })
+	x.q.Tick(context.Background())
+	if _, in := x.entry(r); !in {
+		t.Fatalf("stopped by a request that was settled: %s", x.comments(r))
+	}
+	time.Sleep(1100 * time.Millisecond)
+	x.review("ann", r, "REQUEST_CHANGES", "", "nor like this")
+	x.until("#r stopped", func() bool { _, in := x.entry(r); return !in })
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(r).Head)
+	if s := st["merge-queue"]; err != nil || s.State != "failure" || !strings.Contains(s.Description, "ann's request for changes") || x.pull(r).Merged {
+		t.Fatalf("%+v %v", s, err)
 	}
 }
 

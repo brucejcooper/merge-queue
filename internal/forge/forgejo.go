@@ -256,13 +256,14 @@ type Review struct {
 	User     string
 	Approves bool // else it asks for changes
 	Commit   string
-	At       time.Time
-	Stale    bool // the branch was pushed to since
-	Official bool // the forge counts it, in the branch's protection
+	At       time.Time // when it was given
+	Stale    bool      // the branch was pushed to since
+	Official bool      // the forge counts it, in the branch's protection
+	Gone     bool      // an approval that was dismissed: by a push, or by its giver's next review
 }
 
-// Reviews are a pull request's verdicts that stand on the forge, in the order given: not a comment,
-// a draft, or one that is dismissed. A push dismisses approvals (where the protection says so),
+// Reviews are a pull request's verdicts, in the order they were begun: not a comment, a draft, or a
+// request for changes that is dismissed. A push dismisses approvals (where the protection says so),
 // never a request for changes: that one is only marked stale, and stays official until its giver
 // reviews again or it is dismissed (Forgejo 15, models/issues/review.go).
 //
@@ -278,7 +279,8 @@ func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, 
 			} `json:"user"`
 			State     string    `json:"state"`
 			Commit    string    `json:"commit_id"`
-			At        time.Time `json:"submitted_at"`
+			Begun     time.Time `json:"submitted_at"`
+			Updated   time.Time `json:"updated_at"`
 			Stale     bool      `json:"stale"`
 			Official  bool      `json:"official"`
 			Dismissed bool      `json:"dismissed"`
@@ -290,10 +292,19 @@ func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, 
 			return out, nil
 		}
 		for _, r := range rs {
-			if r.Dismissed || r.State != "APPROVED" && r.State != "REQUEST_CHANGES" {
-				continue
+			v := Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.Begun, Stale: r.Stale, Official: r.Official, Gone: r.Dismissed}
+			if !v.Approves {
+				if r.State != "REQUEST_CHANGES" || r.Dismissed {
+					continue
+				}
+				// submitted_at is when the review was begun, for one written as a draft its first line
+				// comment: sending it moves updated_at alone (and no push or later comment does). An
+				// approval's isn't used: its dismissal moves it too.
+				if r.Updated.After(v.At) {
+					v.At = r.Updated
+				}
 			}
-			out = append(out, Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.At, Stale: r.Stale, Official: r.Official})
+			out = append(out, v)
 		}
 	}
 	return nil, fmt.Errorf("#%d has more reviews than can be read", n) // never "none asks for changes" for want of reading

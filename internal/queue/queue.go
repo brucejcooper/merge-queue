@@ -268,6 +268,10 @@ func (q *Queue) tick(ctx context.Context) error {
 			}
 		}
 		why, err := q.stands(ctx, e, p)
+		stop := ""
+		if err == nil && why == "" && !p.Merged && !e.Released.IsZero() {
+			stop, err = q.stopped(ctx, e)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("#%d can't be read: %w", e.Number, err))
 			unread[e.Number] = true
@@ -276,6 +280,9 @@ func (q *Queue) tick(ctx context.Context) error {
 		switch {
 		case p.Merged:
 			q.merged(ctx, i, p)
+			i--
+		case stop != "":
+			q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") // its status, which lets it merge, is taken back
 			i--
 		case why != "":
 			q.leave(ctx, i, Gone{Result: "left", Why: why})
@@ -341,7 +348,7 @@ func (q *Queue) tick(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("#%d can't be read: %w", p.Number, err))
 			continue
 		}
-		approved, against := c.weigh(rs, p.Head, at)
+		approved, against := c.weigh(rs, p.Head)
 		if len(against) > 0 {
 			q.sayAgainst(ctx, p, at, against)
 			continue
@@ -429,9 +436,9 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 		return "it is a draft now", nil
 	}
 	if !e.Released.IsZero() {
-		return "", nil // the forge has it: its schedule is used up as it merges
+		return "", nil // the forge has it: its schedule is used up as it merges (stopped looks on)
 	}
-	on, _, at, err := q.F.Scheduled(ctx, q.C.Repo, e.Number)
+	on, _, _, err := q.F.Scheduled(ctx, q.C.Repo, e.Number)
 	if err != nil {
 		return "", err
 	}
@@ -442,7 +449,7 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 	if err != nil {
 		return "", err
 	}
-	approved, against := q.C.weigh(rs, e.Head, at)
+	approved, against := q.C.weigh(rs, e.Head)
 	if len(against) > 0 {
 		return holds(against), nil // said on it as it doesn't join again, in this look
 	}
@@ -450,6 +457,22 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 		return "its approval is no longer there", nil
 	}
 	return "", nil
+}
+
+// stopped: whose request for changes stops one that was let go and that the forge hasn't merged yet, or "".
+func (q *Queue) stopped(ctx context.Context, e Entry) (string, error) {
+	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
+	if err != nil {
+		return "", err
+	}
+	_, against := q.C.weigh(rs, e.Head)
+	if len(against) == 0 {
+		return "", nil
+	}
+	if p, err := q.F.Pull(ctx, q.C.Repo, e.Number); err != nil || p.Merged {
+		return "", err // it merged meanwhile: the next look says so
+	}
+	return holds(against), nil
 }
 
 // resetFrom forgets the trials of those from i on: they are made again.

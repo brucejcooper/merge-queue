@@ -162,13 +162,17 @@ that left, with why.
   that a mend, reviewed and let go, settles a request, so the protection of the branches we keep doesn't block on
   them, and the queue holds what is left of it (`Config.weigh`, `internal/queue/reviews.go`). An approver's request holds a pull request:
   - when it is of the newest commit, whoever else approves that one;
-  - when it was given after the merge was asked for, whatever commit it is of: a page opened before the
-    push gives it on the older one, and nobody who let the pull request go had seen it. One already in
-    the queue leaves. (After the release, in the seconds the forge takes to merge, it is too late.)
+  - when it was given after another approved the newest commit, whatever commit it is of: a page opened
+    before the push gives it on the older one, and whoever approved this one hadn't seen it. The first approval
+    counts, also when its giver has approved again since (AAE's judge posts as its reviewer, which dismisses the
+    reviewer's own). When it was given is when it was sent: the forge's `submitted_at` is when a review was
+    begun, for one with line comments the first of them; sending it moves `updated_at`.
 
-  It is settled by a newer commit, approved and asked to merge after it, or by its giver's approval, or by its
+  One already in the queue leaves. One that was let go, and that the forge hasn't merged yet, is stopped: its status
+  is taken back.
+  A request is settled by a newer commit, approved after it, or by its giver's approval, or by its
   dismissal. Whose it is is said on the pull request, by a comment and the status `failure`, once each time the merge
-  is asked for. The pull request joins by itself when the request is lifted.
+  is asked for. The pull request joins by itself when the request is lifted; one that was stopped is asked for again.
   Where a protection does block on them, `block_on_rejected_reviews` in the queue's configuration says so, since the
   queue's account can't read it (403; `GET /branches/<branch>` leaves it out). Then every request the forge
   counts (`official`) holds, and no check is spent. If the two disagree, one that passed isn't merged,
