@@ -238,6 +238,11 @@ func (x *fx) ci() {
 		if fmt.Sscanf(p.Title, "merge-queue check of #%d", &of); x.late[of] {
 			continue
 		}
+		// A trial pushed again reaches the repository a moment later: until then it seems to hold no file.
+		if err := x.as["bruce"].Raw(ctx, "GET", fmt.Sprintf("/repos/%s/git/commits/%s", x.repo, p.Head), nil, nil); err != nil {
+			x.t.Logf("#%d's check waits: its commit isn't there yet: %v", of, err)
+			continue
+		}
 		st, _ := x.as["bruce"].Statuses(ctx, x.repo, p.Head)
 		if _, done := st[checkCtx]; done {
 			continue
@@ -1071,12 +1076,16 @@ type deaf struct {
 	Forge
 	on      bool
 	refused int
+	let     int // how often it took success
 }
 
 func (d *deaf) SetStatus(ctx context.Context, repo, sha string, s forge.Status) error {
 	if d.on && s.State != "success" {
 		d.refused++
 		return fmt.Errorf("502 the forge is away")
+	}
+	if s.State == "success" {
+		d.let++
 	}
 	return d.Forge.SetStatus(ctx, repo, sha, s)
 }
@@ -1106,9 +1115,17 @@ func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
 		}},
 		// It is no more let go once the branch has moved, but the forge still has the status.
 		{"failed on a branch that moved", time.Hour, func(x *fx, r int64) {
-			o := x.pr("o", map[string]string{"FAIL": "x\n"}, false)
-			x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, o), map[string]any{"Do": "merge", "force_merge": true}, nil)
+			x.moveMain(map[string]string{"FAIL": "x\n"})
 		}, nil},
+		// It passes once more on the new main while it is on its way out, and isn't let go again.
+		{"closed on a branch that moved", time.Hour, func(x *fx, r int64) {
+			x.moveMain(map[string]string{"o.txt": "o\n"})
+			x.state(r, "closed")
+		}, func(x *fx, r int64, st string) {
+			if st != "pending" {
+				t.Fatalf("it left with %s", st)
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newFx(t)
@@ -1134,6 +1151,9 @@ func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
 			if _, in := x.entry(r); !in || d.refused < 2 || strings.Contains(x.comments(r), "Left the merge queue") {
 				t.Fatalf("it left with the status that lets it merge (in the queue: %v, %d calls refused): %s", in, d.refused, x.comments(r))
 			}
+			if d.let != 1 {
+				t.Fatalf("on its way out, it was let go again (%d times in all)", d.let)
+			}
 			d.on = false
 			x.until("#r out", func() bool { _, in := x.entry(r); return !in })
 			st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(r).Head)
@@ -1147,6 +1167,13 @@ func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
 			}
 		})
 	}
+}
+
+// moveMain merges a pull request with these files past the queue.
+func (x *fx) moveMain(files map[string]string) {
+	x.t.Helper()
+	o := x.pr("o", files, false)
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, o), map[string]any{"Do": "merge", "force_merge": true}, nil)
 }
 
 // state closes a pull request, or opens it again.
