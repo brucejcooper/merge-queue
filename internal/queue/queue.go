@@ -26,7 +26,7 @@ type Forge interface {
 	OpenPulls(ctx context.Context, repo, base string) ([]forge.Pull, error)
 	Pull(ctx context.Context, repo string, n int64) (forge.Pull, error)
 	Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error)
-	Approved(ctx context.Context, repo string, n int64, head string, approvers []string, want int) (bool, error)
+	Reviews(ctx context.Context, repo string, n int64) ([]forge.Review, error)
 	Statuses(ctx context.Context, repo, sha string) (map[string]forge.Status, error)
 	SetStatus(ctx context.Context, repo, sha string, s forge.Status) error
 	OpenPull(ctx context.Context, repo, head, base, title, body string) (int64, error)
@@ -62,6 +62,9 @@ type Config struct {
 	Context   string        `json:"context"`    // the queue's own status: merge-queue
 	Tell      string        `json:"tell"`       // who is told of what went round the queue
 	Page      string        `json:"page"`       // the queue's page, for links
+	// The branch's protection has block_on_rejected_reviews, which the queue's account may not
+	// read: then no push settles a request for changes (reviews.go).
+	Blocks bool `json:"block_on_rejected_reviews"`
 }
 
 // Entry is a pull request in the queue.
@@ -333,10 +336,17 @@ func (q *Queue) tick(ctx context.Context) error {
 		if f, ok := q.s.Failed[fmt.Sprintf("%d@%s", p.Number, p.Head)]; ok && !at.After(f) {
 			continue // failed as it is: it joins again when asked again
 		}
-		if ok, err := q.F.Approved(ctx, c.Repo, p.Number, p.Head, c.Approvers, c.Approvals); err != nil {
+		rs, err := q.F.Reviews(ctx, c.Repo, p.Number)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("#%d can't be read: %w", p.Number, err))
 			continue
-		} else if !ok {
+		}
+		approved, against := c.weigh(rs, p.Head, at)
+		if len(against) > 0 {
+			q.sayAgainst(ctx, p, at, against)
+			continue
+		}
+		if !approved {
 			continue
 		}
 		join = append(join, cand{p, by, at})
@@ -421,19 +431,23 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 	if !e.Released.IsZero() {
 		return "", nil // the forge has it: its schedule is used up as it merges
 	}
-	on, _, _, err := q.F.Scheduled(ctx, q.C.Repo, e.Number)
+	on, _, at, err := q.F.Scheduled(ctx, q.C.Repo, e.Number)
 	if err != nil {
 		return "", err
 	}
 	if !on {
 		return "its merge is no longer asked for as it is (cancelled, or asked for before its newest push)", nil
 	}
-	ok, err := q.F.Approved(ctx, q.C.Repo, e.Number, e.Head, q.C.Approvers, q.C.Approvals)
+	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
 	if err != nil {
 		return "", err
 	}
-	if !ok {
-		return "its approval is no longer there, or changes were asked for", nil
+	approved, against := q.C.weigh(rs, e.Head, at)
+	if len(against) > 0 {
+		return holds(against), nil // said on it as it doesn't join again, in this look
+	}
+	if !approved {
+		return "its approval is no longer there", nil
 	}
 	return "", nil
 }
@@ -727,8 +741,8 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 		// Its approval and reviews weren't read in this look: let go only once they are.
 	case !e.Released.IsZero():
 		if q.now().Sub(e.Released) > releaseWait {
-			q.fail(ctx, 0, "failed", "the forge didn't merge it after it passed",
-				fmt.Sprintf("It passed, and its status was set, but the forge didn't merge it within %s: is it still approved, and its merge asked for, by someone who may merge?", releaseWait))
+			why, long := q.unmerged(ctx, *e)
+			q.fail(ctx, 0, "failed", why, long)
 		}
 	case e.Passed && e.OnTree == q.s.MainTree:
 		desc := fmt.Sprintf("passed as it merges onto %s %s (tree %s)", q.C.Branch, short(q.s.Main), short(e.Tree))

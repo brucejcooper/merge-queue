@@ -13,6 +13,11 @@ inside a batch could not be traced to its own merge.
   not anybody's tasks. Nothing is checked before it is in the queue. An ask is for the commit it
   was made for, into the branch it was made for: after a push, its merge must be asked for again,
   because whoever let the one before go hasn't seen the new one.
+- **REQ-12 A request for changes isn't lost, nor in the way for ever.** One of the newest commit, or
+  given after the merge was asked for, keeps the pull request out. One that a newer commit has
+  answered, approved and asked to merge since, doesn't. (Bruce, 2026-12-24, asked who decides
+  that what they wanted changed was done: "The reviewer and the judge do".) No check is spent on one that the
+  forge wouldn't merge, and whose request holds it is said on the pull request.
 - **REQ-2 Checked as it will merge.** Each is checked as the branch will be when its turn
   comes: the branch, those ahead of it in the queue, and itself. Pipelined: the next one's check
   starts without waiting for the one ahead to finish, as many at once as the runner has slots

@@ -8,12 +8,16 @@
 # merge-queue and merge-queue-trials, restricted as on the real forge; a token of each, every
 # scope. Actions are off: the tests stand in for the repository's check.
 set -euo pipefail
-v=15.0.13 sum=6c37fb0e4aa4525391b46c8682fa86c83efa09e1bd9fb90b0acfd6e6e01321ae
+v=15.0.14
+case $(uname -m) in
+  aarch64) arch=arm64 sum=decd7162787847251e44c2932475f4ea8307adc0e91208946a43bdb8b0c3f6c8 ;;
+  *) arch=amd64 sum=94196168d6cbe0046450f480160a2025d8f310a0da9f67c275e6db2ee8855031 ;;
+esac
 dir=$(realpath -m "${1:?usage: tests/forge.sh DIR}")
 bin=${FORGEJO_BIN:-$(dirname "$dir")/forgejo-bin/forgejo}
 if [ ! -x "$bin" ]; then
   mkdir -p "$(dirname "$bin")"
-  curl -fsSL --retry 5 -o "$bin.part" "https://codeberg.org/forgejo/forgejo/releases/download/v$v/forgejo-$v-linux-amd64"
+  curl -fsSL --retry 5 -o "$bin.part" "https://codeberg.org/forgejo/forgejo/releases/download/v$v/forgejo-$v-linux-$arch"
   echo "$sum  $bin.part" | sha256sum -c - >&2
   chmod +x "$bin.part" && mv "$bin.part" "$bin"
 fi

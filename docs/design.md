@@ -16,8 +16,8 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    trial is made again on the branch as it is, and Bruce is told, once for each commit, by an
    issue. A merge of the queue's own is told apart by its tree (below).
 3. **Who joins.** An open pull request into the branch whose merge is asked for, "Merge when
-   checks succeed", approved as the forge counts it (by the approvers, on its newest commit,
-   nobody asking for changes), not a draft, in the order asked. Its merge must have been asked
+   checks succeed", approved as the forge counts it (by the approvers, on its newest commit), with
+   no request for changes that holds it (D10), not a draft, in the order asked. Its merge must have been asked
    for since its newest push, and since it was last closed or pointed at another branch (D8). One that
    failed joins again only when its merge is asked again after it failed, at the same commit or
    a newer one.
@@ -45,7 +45,7 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
 6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
    `merge-queue`: `success` on its own head, saying what it passed as and where. The forge's
    own scheduled merge then merges it, as whoever asked, by its own merge commit. Not merged in
-   15 min: taken out, said.
+   15 min: taken out, said, with whose request for changes the forge still counts, if one is.
 7. **Merged.** Its merge commit's tree is compared with its trial's. The same: the branch is
    what was checked, and those behind stand as they were made (no check again). Not the same:
    they are made again on the branch. A comment on it says what it was checked as, and where.
@@ -154,8 +154,27 @@ that left, with why.
   `{"jobs": []}`, which no Forgejo gives. The calls were written as supposed, and only stood in
   for in the tests (Actions are off on the throwaway forge). So a log that can't be read is said,
   on the pull request and in the journal, and the replies the tests give are copies of real ones.
+- **D10 Which request for changes holds a pull request** (2026-12-24, AAE's t-3405). A push makes the
+  forge dismiss approvals, not requests for changes: such a one is only marked stale, and counts until
+  its giver reviews again or it is dismissed. With `block_on_rejected_reviews` in the protection the forge then refuses
+  the merge, whoever approved the mend. The queue took a push to end them, so it checked AAE's #911, which
+  passed, and the forge never merged it; "is it still approved?" was all that was said. Bruce chose
+  that a mend, reviewed and let go, settles a request, so the protection of the branches we keep doesn't block on
+  them, and the queue holds what is left of it (`Config.weigh`, `internal/queue/reviews.go`). An approver's request holds a pull request:
+  - when it is of the newest commit, whoever else approves that one;
+  - when it was given after the merge was asked for, whatever commit it is of: a page opened before the
+    push gives it on the older one, and nobody who let the pull request go had seen it. One already in
+    the queue leaves. (After the release, in the seconds the forge takes to merge, it is too late.)
 
-## Forge facts it rests on (Forgejo 15.0.13, tried on a throwaway copy)
+  It is settled by a newer commit, approved and asked to merge after it, or by its giver's approval, or by its
+  dismissal. Whose it is is said on the pull request, by a comment and the status `failure`, once each time the merge
+  is asked for. The pull request joins by itself when the request is lifted.
+  Where a protection does block on them, `block_on_rejected_reviews` in the queue's configuration says so, since the
+  queue's account can't read it (403; `GET /branches/<branch>` leaves it out). Then every request the forge
+  counts (`official`) holds, and no check is spent. If the two disagree, one that passed isn't merged,
+  and what is said on it names the request and this setting.
+
+## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 
 - With `merge-queue` required, `apply_to_admins` and push off: a merging account's merge is
   refused (405, "Not all required status checks successful"); Bruce's (repository owner, forge
@@ -169,6 +188,8 @@ that left, with why.
 - Forgejo 15 has no call for a run's jobs or a job's log (404; D9). A `pull_request_target` run's
   `commit_sha` in `GET /actions/runs` is the pull request's head: for a check pull request, the
   trial.
+- A pull request's reviews come by pages of 50, from which the forge then leaves out other people's
+  unsent drafts: a short page isn't the last, so they are read until a page is empty.
 - The timeline needs a token with `read:issue`. It is read whole, with no page asked for. Asked
   for by pages, its end can't be told: the forge takes a page of 50 and then leaves out inline
   review comments and references from repositories the account can't read, so a page in the
