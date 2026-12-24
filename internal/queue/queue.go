@@ -282,8 +282,9 @@ func (q *Queue) tick(ctx context.Context) error {
 			q.merged(ctx, i, p)
 			i--
 		case stop != "":
-			q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") // its status, which lets it merge, is taken back
-			i--
+			if q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") {
+				i--
+			}
 		case why != "":
 			q.leave(ctx, i, Gone{Result: "left", Why: why})
 			i--
@@ -533,9 +534,17 @@ func (q *Queue) endCheck(ctx context.Context, e Entry) {
 	}
 }
 
-// fail takes one out that failed its check or doesn't merge, and says so on it.
-func (q *Queue) fail(ctx context.Context, i int, result, short, long string) {
+// fail takes one out that failed its check or doesn't merge, and says so on it. One that was let go
+// has the status that lets the forge merge it: that is taken back first, and while it can't be, the
+// pull request stays, for the next look to try again. It answers whether the pull request is out.
+func (q *Queue) fail(ctx context.Context, i int, result, short, long string) bool {
 	e := q.s.Entries[i]
+	if !e.Released.IsZero() {
+		if err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "pending", Description: short, TargetURL: q.checkURL(e)}); err != nil {
+			q.logf("#%d stays (%s): the status that lets it merge can't be taken back: %v", e.Number, short, err)
+			return false
+		}
+	}
 	// The comment before the status: whoever is told by the status finds the comment that says why.
 	text := fmt.Sprintf("**Left the merge queue: %s.**\n\n%s\n\nIt joins again, at the end, when its merge is asked for again: after a mend, once the new commit is approved. "+
 		"The forge still shows the old request, which no longer counts: cancel it there, then ask again (\"Merge when checks succeed\"). AAE's merge_pull_request does both.", short, long)
@@ -550,6 +559,7 @@ func (q *Queue) fail(ctx context.Context, i int, result, short, long string) {
 	}
 	q.s.Failed[fmt.Sprintf("%d@%s", e.Number, e.Head)] = q.now()
 	q.leave(ctx, i, Gone{Result: result, Why: short})
+	return true
 }
 
 func (q *Queue) checkURL(e Entry) string {

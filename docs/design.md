@@ -169,7 +169,8 @@ that left, with why.
     begun, for one with line comments the first of them; sending it moves `updated_at`.
 
   One already in the queue leaves. One that was let go, and that the forge hasn't merged yet, is stopped: its status
-  is taken back.
+  is taken back. Until the forge has taken that call it stays in the queue, and so does one whose time to merge is up:
+  one that left with its `success` would merge all the same.
   A request is settled by a newer commit, approved after it, or by its giver's approval, or by its
   dismissal. Whose it is is said on the pull request, by a comment and the status `failure`, once each time the merge
   is asked for. The pull request joins by itself when the request is lifted; one that was stopped is asked for again.

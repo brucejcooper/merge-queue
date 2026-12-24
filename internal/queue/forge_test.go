@@ -841,6 +841,9 @@ func TestAPassedFrontWhoseStandingCantBeReadWaits(t *testing.T) {
 func (x *fx) review(who string, n int64, event, commit, body string) {
 	x.t.Helper()
 	x.raw(who, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n), map[string]string{"event": event, "commit_id": commit, "body": body}, nil)
+	if event == "REQUEST_CHANGES" {
+		time.Sleep(1100 * time.Millisecond) // the forge's times are by the second: what the test does next comes after it
+	}
 }
 
 // blocks has the branch's protection block on rejected reviews, and the queue told of it or not.
@@ -1060,6 +1063,64 @@ func TestARequestForChangesStopsOneLetGo(t *testing.T) {
 	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(r).Head)
 	if s := st["merge-queue"]; err != nil || s.State != "failure" || !strings.Contains(s.Description, "ann's request for changes") || x.pull(r).Merged {
 		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// deaf is a forge that takes no status but success while it is on.
+type deaf struct {
+	Forge
+	on      bool
+	refused int
+}
+
+func (d *deaf) SetStatus(ctx context.Context, repo, sha string, s forge.Status) error {
+	if d.on && s.State != "success" {
+		d.refused++
+		return fmt.Errorf("502 the forge is away")
+	}
+	return d.Forge.SetStatus(ctx, repo, sha, s)
+}
+
+// One let go is out of the queue only once the status that lets the forge merge it is taken back: a
+// call that fails is made again at the next look, whether a request stops it or its time is up.
+func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wait time.Duration
+	}{
+		{"stopped", time.Hour},
+		{"not merged in time", 5 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newFx(t)
+			x.blocks(false) // so that the forge doesn't merge it at once
+			was := releaseWait
+			releaseWait = c.wait
+			defer func() { releaseWait = was }()
+			d := &deaf{Forge: x.as[account]}
+			x.q.F = d
+			r := x.pr("r", map[string]string{"r.txt": "r\n"}, false)
+			x.review("ann", r, "REQUEST_CHANGES", "", "not like this")
+			x.push(r, "r", "mended.txt", "mended\n")
+			x.approve(r)
+			x.schedule(r)
+			x.until("#r let go", func() bool { e, _ := x.entry(r); return !e.Released.IsZero() })
+			d.on = true
+			if c.wait == time.Hour {
+				time.Sleep(1100 * time.Millisecond)
+				x.review("ann", r, "REQUEST_CHANGES", "", "nor like this")
+			}
+			x.until("two calls failed", func() bool { return d.refused >= 2 })
+			if _, in := x.entry(r); !in || strings.Contains(x.comments(r), "Left the merge queue") {
+				t.Fatalf("it left with the status that lets it merge (in the queue: %v): %s", in, x.comments(r))
+			}
+			d.on = false
+			x.until("#r out", func() bool { _, in := x.entry(r); return !in })
+			st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(r).Head)
+			if s := st["merge-queue"]; err != nil || s.State != "failure" || strings.Count(x.comments(r), "Left the merge queue") != 1 {
+				t.Fatalf("%+v %v %s", s, err, x.comments(r))
+			}
+		})
 	}
 }
 
