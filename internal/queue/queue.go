@@ -85,6 +85,10 @@ type Entry struct {
 	Held     string    `json:"held,omitempty"`     // what went wrong with its trial, while one ahead that is in it hasn't passed (held)
 	Released time.Time `json:"released,omitempty"` // its status set: the forge merges it
 	Said     string    `json:"said,omitempty"`     // the status text last set on it
+	// The forge has, or may have, the queue's success on Head, so could merge it at any time. From
+	// before it is set until another status is taken in its place: longer than Released, which a
+	// move of the branch ends. While it stands, the entry doesn't leave (takeBack).
+	Green bool `json:"green,omitempty"`
 }
 
 // Gone is one that left the queue.
@@ -157,7 +161,13 @@ func (q *Queue) Load() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &q.s)
+	if err := json.Unmarshal(b, &q.s); err != nil {
+		return err
+	}
+	for i := range q.s.Entries { // let go by a version that didn't keep Green
+		q.s.Entries[i].Green = q.s.Entries[i].Green || !q.s.Entries[i].Released.IsZero()
+	}
+	return nil
 }
 
 func (q *Queue) save() error {
@@ -251,7 +261,7 @@ func (q *Queue) tick(ctx context.Context) error {
 	// Those in the queue, as they are now. One that can't be read is left as it is for this look,
 	// and said; the others go on (REQ-7). One the forge no longer has (404) leaves.
 	var errs []error
-	unread := map[int64]bool{} // not let go in this look: what stops it may be what wasn't read
+	unread := map[int64]bool{} // not let go in this look: what stops it may be what wasn't read, or it is on its way out
 	for i := 0; i < len(q.s.Entries); i++ {
 		e := q.s.Entries[i]
 		p, ok := byNum[e.Number]
@@ -282,11 +292,18 @@ func (q *Queue) tick(ctx context.Context) error {
 			q.merged(ctx, i, p)
 			i--
 		case stop != "":
-			q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") // its status, which lets it merge, is taken back
-			i--
+			if q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") {
+				i--
+			} else {
+				unread[e.Number] = true
+			}
 		case why != "":
-			q.leave(ctx, i, Gone{Result: "left", Why: why})
-			i--
+			if q.takeBack(ctx, i, why) {
+				q.leave(ctx, i, Gone{Result: "left", Why: why})
+				i--
+			} else {
+				unread[e.Number] = true
+			}
 		}
 	}
 
@@ -533,8 +550,29 @@ func (q *Queue) endCheck(ctx context.Context, e Entry) {
 	}
 }
 
-// fail takes one out that failed its check or doesn't merge, and says so on it.
-func (q *Queue) fail(ctx context.Context, i int, result, short, long string) {
+// takeBack ends the status with which the forge could merge entry i, before it leaves for why. Every
+// way out asks it, but for one that is merged, or gone from the forge. False: the forge didn't take
+// the call, and the entry stays, for the next look to try again.
+func (q *Queue) takeBack(ctx context.Context, i int, why string) bool {
+	e := &q.s.Entries[i]
+	if !e.Green {
+		return true
+	}
+	err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "pending", Description: "left the merge queue: " + why, TargetURL: q.C.Page})
+	if err != nil && forge.Code(err) != http.StatusNotFound { // not found: the commit is no more
+		q.logf("#%d stays (%s): the status that lets it merge can't be taken back: %v", e.Number, why, err)
+		return false
+	}
+	e.Green = false
+	return true
+}
+
+// fail takes one out that failed its check or doesn't merge, and says so on it. It answers whether
+// it is out: not while the status that lets it merge can't be taken back.
+func (q *Queue) fail(ctx context.Context, i int, result, short, long string) bool {
+	if !q.takeBack(ctx, i, short) {
+		return false
+	}
 	e := q.s.Entries[i]
 	// The comment before the status: whoever is told by the status finds the comment that says why.
 	text := fmt.Sprintf("**Left the merge queue: %s.**\n\n%s\n\nIt joins again, at the end, when its merge is asked for again: after a mend, once the new commit is approved. "+
@@ -550,6 +588,7 @@ func (q *Queue) fail(ctx context.Context, i int, result, short, long string) {
 	}
 	q.s.Failed[fmt.Sprintf("%d@%s", e.Number, e.Head)] = q.now()
 	q.leave(ctx, i, Gone{Result: result, Why: short})
+	return true
 }
 
 func (q *Queue) checkURL(e Entry) string {
@@ -663,7 +702,9 @@ func (q *Queue) trials(ctx context.Context) error {
 			} else {
 				long += " Bring the branch up to date (merge " + c.Branch + " into it, mend the conflict) and push."
 			}
-			q.fail(ctx, i, "conflict", "conflicts with "+what, long)
+			if !q.fail(ctx, i, "conflict", "conflicts with "+what, long) {
+				return nil // none is made behind one on its way out
+			}
 			i--
 			continue
 		}
@@ -722,8 +763,9 @@ func (q *Queue) checks(ctx context.Context) error {
 			} else {
 				long += "\n\nWhat the log says:\n\n" + fenced(excerpt)
 			}
-			q.fail(ctx, i, "failed", "its check failed as it merges", long)
-			i--
+			if q.fail(ctx, i, "failed", "its check failed as it merges", long) {
+				i--
+			}
 		case passed:
 			e.Passed = true
 			q.logf("#%d passed (trial %s)", e.Number, short(e.Trial))
@@ -736,9 +778,10 @@ func (q *Queue) checks(ctx context.Context) error {
 			}
 			e.Retried, e.Pushed = true, q.now()
 		case q.now().Sub(e.Pushed) > c.Timeout:
-			q.fail(ctx, i, "failed", fmt.Sprintf("its check gave no result in %s, twice", c.Timeout),
-				fmt.Sprintf("Its check (#%d) gave no result in %s, and none again when it was started once more. Nothing is wrong with it that is known: ask for its merge again.", e.Check, c.Timeout))
-			i--
+			if q.fail(ctx, i, "failed", fmt.Sprintf("its check gave no result in %s, twice", c.Timeout),
+				fmt.Sprintf("Its check (#%d) gave no result in %s, and none again when it was started once more. Nothing is wrong with it that is known: ask for its merge again.", e.Check, c.Timeout)) {
+				i--
+			}
 		}
 	}
 	return nil
@@ -769,6 +812,7 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 		}
 	case e.Passed && e.OnTree == q.s.MainTree:
 		desc := fmt.Sprintf("passed as it merges onto %s %s (tree %s)", q.C.Branch, short(q.s.Main), short(e.Tree))
+		e.Green = true // also if the call fails: its reply may be what was lost
 		if err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "success", Description: desc, TargetURL: q.checkURL(*e)}); err != nil {
 			q.logf("#%d: its status can't be set: %v", e.Number, err)
 			return
@@ -801,6 +845,6 @@ func (q *Queue) tellPlaces(ctx context.Context) {
 			q.logf("#%d: its status can't be set: %v", e.Number, err)
 			continue
 		}
-		e.Said = say
+		e.Said, e.Green = say, false
 	}
 }

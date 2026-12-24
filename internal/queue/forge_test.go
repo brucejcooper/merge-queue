@@ -841,6 +841,9 @@ func TestAPassedFrontWhoseStandingCantBeReadWaits(t *testing.T) {
 func (x *fx) review(who string, n int64, event, commit, body string) {
 	x.t.Helper()
 	x.raw(who, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n), map[string]string{"event": event, "commit_id": commit, "body": body}, nil)
+	if event == "REQUEST_CHANGES" {
+		time.Sleep(1100 * time.Millisecond) // the forge's times are by the second: what the test does next comes after it
+	}
 }
 
 // blocks has the branch's protection block on rejected reviews, and the queue told of it or not.
@@ -1061,6 +1064,95 @@ func TestARequestForChangesStopsOneLetGo(t *testing.T) {
 	if s := st["merge-queue"]; err != nil || s.State != "failure" || !strings.Contains(s.Description, "ann's request for changes") || x.pull(r).Merged {
 		t.Fatalf("%+v %v", s, err)
 	}
+}
+
+// deaf is a forge that takes no status but success while it is on.
+type deaf struct {
+	Forge
+	on      bool
+	refused int
+}
+
+func (d *deaf) SetStatus(ctx context.Context, repo, sha string, s forge.Status) error {
+	if d.on && s.State != "success" {
+		d.refused++
+		return fmt.Errorf("502 the forge is away")
+	}
+	return d.Forge.SetStatus(ctx, repo, sha, s)
+}
+
+// One let go is out of the queue only once the status that lets the forge merge it is taken back,
+// whatever takes it out; a call that fails is made again at the next look. Else the forge could merge it later, past the queue.
+func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wait time.Duration                   // how long the forge may take to merge it
+		out  func(x *fx, r int64)            // what takes it out
+		then func(x *fx, r int64, st string) // it is out, with the status st
+	}{
+		{"stopped", time.Hour, func(x *fx, r int64) {
+			time.Sleep(1100 * time.Millisecond)
+			x.review("ann", r, "REQUEST_CHANGES", "", "nor like this")
+		}, nil},
+		{"not merged in time", 2 * time.Second, func(*fx, int64) {}, nil},
+		// The forge keeps the request to merge of one that is closed: opened again, and free to merge, it would.
+		{"closed", time.Hour, func(x *fx, r int64) { x.state(r, "closed") }, func(x *fx, r int64, st string) {
+			x.state(r, "open")
+			x.review("ann", r, "APPROVED", "", "it is fine after all")
+			x.staysOut(r)
+			if x.pull(r).Merged || st != "pending" {
+				t.Fatalf("merged past the queue: %v, status %s", x.pull(r).Merged, st)
+			}
+		}},
+		// It is no more let go once the branch has moved, but the forge still has the status.
+		{"failed on a branch that moved", time.Hour, func(x *fx, r int64) {
+			o := x.pr("o", map[string]string{"FAIL": "x\n"}, false)
+			x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, o), map[string]any{"Do": "merge", "force_merge": true}, nil)
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newFx(t)
+			x.blocks(false) // so that the forge doesn't merge it at once
+			was := releaseWait
+			releaseWait = c.wait
+			defer func() { releaseWait = was }()
+			d := &deaf{Forge: x.as[account]}
+			x.q.F = d
+			r := x.pr("r", map[string]string{"r.txt": "r\n"}, false)
+			x.review("ann", r, "REQUEST_CHANGES", "", "not like this")
+			x.push(r, "r", "mended.txt", "mended\n")
+			x.approve(r)
+			x.schedule(r)
+			x.until("#r let go", func() bool { e, _ := x.entry(r); return !e.Released.IsZero() })
+			d.on = true
+			c.out(x, r)
+			for range 6 {
+				x.q.Tick(context.Background())
+				x.ci()
+				time.Sleep(time.Second)
+			}
+			if _, in := x.entry(r); !in || d.refused < 2 || strings.Contains(x.comments(r), "Left the merge queue") {
+				t.Fatalf("it left with the status that lets it merge (in the queue: %v, %d calls refused): %s", in, d.refused, x.comments(r))
+			}
+			d.on = false
+			x.until("#r out", func() bool { _, in := x.entry(r); return !in })
+			st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(r).Head)
+			if err != nil || st["merge-queue"].State == "success" {
+				t.Fatalf("%+v %v", st, err)
+			}
+			if c.then != nil {
+				c.then(x, r, st["merge-queue"].State)
+			} else if n := strings.Count(x.comments(r), "Left the merge queue"); n != 1 || st["merge-queue"].State != "failure" {
+				t.Fatalf("said %d times: %+v", n, st)
+			}
+		})
+	}
+}
+
+// state closes a pull request, or opens it again.
+func (x *fx) state(n int64, to string) {
+	x.t.Helper()
+	x.raw("bruce", "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", x.repo, n), map[string]string{"state": to}, nil)
 }
 
 // Where the protection blocks on rejected reviews, the forge refuses the merge for one of an older
