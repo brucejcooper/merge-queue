@@ -37,6 +37,11 @@ The queue's page says where it is, and so does the pull request's `merge-queue` 
 }
 ```
 
+A queue's `checks_if_changed` names checks that only some pull requests need (design.md D11), such as
+`[{"check": "vm / test (pull_request_target)", "paths": ["machine", "flake.lock"]}]`: one that changes something
+at one of those paths, files or directories from the top, must pass that check too. The check's workflow starts
+by the same paths (`on.pull_request_target.paths`).
+
 A queue's `block_on_rejected_reviews: true` says that its branch's protection has that set, which the
 queue's account can't read: any request for changes the forge still counts then keeps a pull request
 out, of an older commit too (design.md D10). Leave it out where the protection doesn't block.

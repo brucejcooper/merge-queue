@@ -44,6 +44,7 @@ type Git interface {
 	Has(ctx context.Context, sha string) bool
 	Tree(ctx context.Context, sha string) (string, error)
 	Rev(ctx context.Context, ref string) (string, error)
+	Changes(ctx context.Context, sha string, paths []string) (bool, error)
 	Merge(ctx context.Context, on, head, message string) (sha, tree string, conflict bool, err error)
 	Push(ctx context.Context, sha, branch string) error
 	Delete(ctx context.Context, branch string) error
@@ -51,20 +52,29 @@ type Git interface {
 
 // Config is one queue's.
 type Config struct {
-	Repo      string        `json:"repo"`       // owner/name
-	Branch    string        `json:"branch"`     // the protected branch, main
-	ForkOwner string        `json:"fork_owner"` // the queue account, whose fork holds the trial branches
-	Checks    []string      `json:"checks"`     // the statuses a trial must pass: pr / check (pull_request_target)
-	Approvers []string      `json:"approvers"`  // whose approvals count
-	Approvals int           `json:"approvals"`  // how many are needed
-	AtOnce    int           `json:"at_once"`    // how many trials are checked at once
-	Timeout   time.Duration `json:"-"`          // how long a trial's check may give no result
-	Context   string        `json:"context"`    // the queue's own status: merge-queue
-	Tell      string        `json:"tell"`       // who is told of what went round the queue
-	Page      string        `json:"page"`       // the queue's page, for links
+	Repo      string   `json:"repo"`       // owner/name
+	Branch    string   `json:"branch"`     // the protected branch, main
+	ForkOwner string   `json:"fork_owner"` // the queue account, whose fork holds the trial branches
+	Checks    []string `json:"checks"`     // the statuses a trial must pass: pr / check (pull_request_target)
+	// Statuses that only a trial whose own pull request changes one of their paths must pass (design.md D11).
+	ChecksIf  []CheckIf     `json:"checks_if_changed"`
+	Approvers []string      `json:"approvers"` // whose approvals count
+	Approvals int           `json:"approvals"` // how many are needed
+	AtOnce    int           `json:"at_once"`   // how many trials are checked at once
+	Timeout   time.Duration `json:"-"`         // how long a trial's check may give no result
+	Context   string        `json:"context"`   // the queue's own status: merge-queue
+	Tell      string        `json:"tell"`      // who is told of what went round the queue
+	Page      string        `json:"page"`      // the queue's page, for links
 	// The branch's protection has block_on_rejected_reviews, which the queue's account may not
 	// read: then no push settles a request for changes (reviews.go).
 	Blocks bool `json:"block_on_rejected_reviews"`
+}
+
+// CheckIf is a check needed only where a pull request changes something at one of the paths, each
+// a file or a directory with all in it, from the repository's top.
+type CheckIf struct {
+	Check string   `json:"check"`
+	Paths []string `json:"paths"`
 }
 
 // Entry is a pull request in the queue.
@@ -719,6 +729,23 @@ func (q *Queue) trials(ctx context.Context) error {
 	return nil
 }
 
+// needs is the statuses entry e's trial must pass: Checks, and those of ChecksIf whose paths its
+// own pull request changes, as it merges onto what is ahead of it. Asked at each look, so that a
+// change of the configuration counts for the trials that are there already.
+func (q *Queue) needs(ctx context.Context, e *Entry) ([]string, error) {
+	want := slices.Clone(q.C.Checks)
+	for _, c := range q.C.ChecksIf {
+		changes, err := q.G.Changes(ctx, e.Trial, c.Paths)
+		if err != nil {
+			return nil, fmt.Errorf("#%d: whether it needs %s can't be told: %w", e.Number, c.Check, err)
+		}
+		if changes {
+			want = append(want, c.Check)
+		}
+	}
+	return want, nil
+}
+
 // checks reads each trial's check.
 func (q *Queue) checks(ctx context.Context) error {
 	c := q.C
@@ -727,17 +754,26 @@ func (q *Queue) checks(ctx context.Context) error {
 		if e.Trial == "" || e.Passed {
 			continue
 		}
+		if len(c.ChecksIf) > 0 && !q.G.Has(ctx, e.Trial) {
+			q.resetFrom(i) // lost from the cache: made again at the next look
+			return nil
+		}
+		wants, err := q.needs(ctx, e)
+		if err != nil {
+			return err
+		}
 		st, err := q.F.Statuses(ctx, c.Repo, e.Trial)
 		if err != nil {
 			return err
 		}
-		passed, failed, seen := true, "", false
-		for _, want := range c.Checks {
+		passed, failed, silent := true, "", []string{}
+		for _, want := range wants {
 			s, ok := st[want]
-			seen = seen || ok
 			switch {
-			case !ok || s.State == "pending":
-				passed = false
+			case !ok:
+				passed, silent = false, append(silent, want+" (never seen)")
+			case s.State == "pending":
+				passed, silent = false, append(silent, want)
 			case s.State != "success":
 				passed, failed = false, want+": "+s.Description
 			}
@@ -763,7 +799,7 @@ func (q *Queue) checks(ctx context.Context) error {
 			q.logf("#%d passed (trial %s)", e.Number, short(e.Trial))
 		case q.now().Sub(e.Pushed) > c.Timeout && !e.Retried:
 			// No result in time: its check is started again once (closed and opened again).
-			q.logf("#%d's check gave no result in %s (seen: %v): started again", e.Number, c.Timeout, seen)
+			q.logf("#%d's check gave no result in %s (%s): started again", e.Number, c.Timeout, strings.Join(silent, ", "))
 			q.trialsForge().ClosePull(ctx, c.Repo, e.Check)
 			if err := q.trialsForge().ReopenPull(ctx, c.Repo, e.Check); err != nil {
 				q.logf("#%d: its check #%d can't be opened again: %v", e.Number, e.Check, err)
@@ -771,7 +807,7 @@ func (q *Queue) checks(ctx context.Context) error {
 			e.Retried, e.Pushed = true, q.now()
 		case q.now().Sub(e.Pushed) > c.Timeout:
 			if q.fail(ctx, i, "failed", fmt.Sprintf("its check gave no result in %s, twice", c.Timeout),
-				fmt.Sprintf("Its check (#%d) gave no result in %s, and none again when it was started once more. Nothing is wrong with it that is known: ask for its merge again.", e.Check, c.Timeout)) {
+				fmt.Sprintf("Its check (#%d) gave no result in %s, and none again when it was started once more: %s. Nothing is wrong with it that is known: ask for its merge again.", e.Check, c.Timeout, strings.Join(silent, ", "))) {
 				i--
 			}
 		}

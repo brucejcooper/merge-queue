@@ -93,6 +93,14 @@ func (g *Git) Merge(ctx context.Context, on, head, message string) (sha, tree st
 	return sha, tree, false, err
 }
 
+// Changes: what a trial (Merge's commit) brings to the one it was made on differs at one of the
+// paths, each a file or a directory, taken as it is written. A file moved away counts as changed.
+func (g *Git) Changes(ctx context.Context, sha string, paths []string) (bool, error) {
+	args := []string{"diff", "--name-only", "--no-renames", sha + "^1", sha, "--"}
+	out, err := g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
+	return out != "", err
+}
+
 // Push puts a commit at a branch of the fork, whatever was there.
 func (g *Git) Push(ctx context.Context, sha, branch string) error {
 	_, err := g.run(ctx, nil, "push", "-q", "--force", g.Fork, sha+":refs/heads/"+branch)
