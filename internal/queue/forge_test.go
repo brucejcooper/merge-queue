@@ -322,6 +322,13 @@ func (x *fx) entry(n int64) (Entry, bool) {
 	return Entry{}, false
 }
 
+// logged keeps what the queue says.
+func (x *fx) logged() *strings.Builder {
+	var b strings.Builder
+	x.q.Log = log.New(&b, "", 0)
+	return &b
+}
+
 func (x *fx) comments(n int64) string {
 	var cs []struct {
 		Body string `json:"body"`
@@ -732,9 +739,29 @@ func TestACheckOfNamedPathsThatNeverReportsFails(t *testing.T) {
 	x.q.C.Timeout = 4 * time.Second
 	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
 	x.until("#v failed", func() bool { g, ok := x.gone(v); return ok && g.Result == "failed" })
-	if x.pull(v).Merged || !strings.Contains(x.comments(v), vaultCtx+" (never seen)") {
+	if x.pull(v).Merged || !strings.Contains(x.comments(v), vaultCtx+" (never seen) in 4s") {
 		t.Fatalf("merged %v; comments: %s", x.pull(v).Merged, x.comments(v))
 	}
+}
+
+// A check with a time limit of its own is waited for that long, past the others' limit.
+func TestACheckWithALimitOfItsOwnIsWaitedFor(t *testing.T) {
+	x := newFx(t)
+	x.q.C.ChecksIf[0].Timeout = "1h"
+	said := x.logged()
+	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
+	x.until("#v's own check passed", func() bool { return x.checked(v) })
+	x.q.C.Timeout = time.Millisecond // long past
+	for range 3 {
+		if err := x.q.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e, in := x.entry(v); !in || e.Retried || e.Passed {
+		t.Fatalf("not waited for: %+v\n%s", e, said)
+	}
+	x.also = "success"
+	x.until("#v merged", func() bool { return x.pull(v).Merged })
 }
 
 // Its trials lost with git's cache, the queue makes them again rather than guess what they change.

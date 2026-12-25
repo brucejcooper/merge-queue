@@ -40,7 +40,7 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    run again by hand counts as it then is. Taken out: status `failure` on its head, and a
    comment with the check and the part of the log that says why, or why the log couldn't be read
    (D9). The forge keeps its scheduled
-   merge, which no longer counts (D8). No result in `timeout` (90 min): the check pull request is closed and opened again, so
+   merge, which no longer counts (D8). No result in `timeout` (90 min; one of `checks_if_changed` may have its own): the check pull request is closed and opened again, so
    the check runs once more; none again: taken out, said.
 6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
    `merge-queue`: `success` on its own head, saying what it passed as and where. The forge's
@@ -190,6 +190,8 @@ that left, with why.
   a file or a directory, never a pattern, though the workflow's own may be (`machine/**` there is `machine` here). It is asked at each look, so a new configuration counts for trials already made, but for one
   that has passed. A path that can match nothing (a pattern, a slash at an end) stops the queue at its start: it would let in what it was to hold.
   The repository's side is a workflow of its own with `on.pull_request_target.paths`, which the forge applies itself, so for the others nothing starts.
+  **It may have a time limit of its own** (`timeout`), since the wait for a rare machine counts too: AAE's waits for one slot that others use, 14 minutes at
+  the median and 80 at the worst of 149 jobs (2026-12-24 and 25), and then takes 25. The others keep theirs, so that one that is lost is still noticed soon.
   Not a second job in pr.yml: Forgejo 15 leaves a job's `if:` to the runner (`services/actions/job_emitter.go`), so
   a job that has nothing to do still waits for a machine with its label, and every merge with it.
   Not "whatever status is there must pass": a workflow that didn't start leaves none, and the pull request would

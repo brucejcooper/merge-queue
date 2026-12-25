@@ -77,6 +77,8 @@ type Config struct {
 type CheckIf struct {
 	Check string   `json:"check"`
 	Paths []string `json:"paths"`
+	// How long it may give no result, such as 3h: one that needs a rare machine waits for it longer. Empty: Timeout.
+	Timeout string `json:"timeout"`
 }
 
 func (c Config) release() time.Duration {
@@ -92,6 +94,11 @@ func (c Config) sound() error {
 	for _, i := range c.ChecksIf {
 		if i.Check == "" || len(i.Paths) == 0 {
 			return fmt.Errorf("checks_if_changed: a check and its paths, both: %+v", i)
+		}
+		if i.Timeout != "" {
+			if d, err := time.ParseDuration(i.Timeout); err != nil || d <= 0 {
+				return fmt.Errorf("checks_if_changed: %s: %q is no time, such as 3h", i.Check, i.Timeout)
+			}
 		}
 		for _, p := range i.Paths {
 			if p == "" || strings.ContainsAny(p, "*?[!\\") || path.Clean(p) != p || path.IsAbs(p) || p == "." || strings.HasPrefix(p, "..") {
@@ -761,6 +768,16 @@ func (q *Queue) trials(ctx context.Context) error {
 	return nil
 }
 
+// limit is how long a check may give no result.
+func (c Config) limit(check string) time.Duration {
+	for _, i := range c.ChecksIf {
+		if d, err := time.ParseDuration(i.Timeout); i.Check == check && err == nil {
+			return d
+		}
+	}
+	return c.Timeout
+}
+
 // needs is the statuses entry e's trial must pass: Checks, and those of ChecksIf whose paths its
 // own pull request changes, as it merges onto what is ahead of it. Asked at each look, so that a
 // change of the configuration counts for the trials that are there already.
@@ -802,14 +819,20 @@ func (q *Queue) checks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		passed, failed, silent := true, "", []string{}
+		passed, failed, silent := true, "", []string{} // silent: no result, and its time is up
+		mute := func(check, how string) {
+			passed = false
+			if d := c.limit(check); q.now().Sub(e.Pushed) > d {
+				silent = append(silent, fmt.Sprintf("%s%s in %s", check, how, d))
+			}
+		}
 		for _, want := range wants {
 			s, ok := st[want]
 			switch {
 			case !ok:
-				passed, silent = false, append(silent, want+" (never seen)")
+				mute(want, " (never seen)")
 			case s.State == "pending":
-				passed, silent = false, append(silent, want)
+				mute(want, "")
 			case s.State != "success":
 				passed, failed = false, want+": "+s.Description
 			}
@@ -833,17 +856,17 @@ func (q *Queue) checks(ctx context.Context) error {
 		case passed:
 			e.Passed = true
 			q.logf("#%d passed (trial %s)", e.Number, short(e.Trial))
-		case q.now().Sub(e.Pushed) > c.Timeout && !e.Retried:
+		case len(silent) > 0 && !e.Retried:
 			// No result in time: its check is started again once (closed and opened again).
-			q.logf("#%d's check gave no result in %s (%s): started again", e.Number, c.Timeout, strings.Join(silent, ", "))
+			q.logf("#%d's check gave no result (%s): started again", e.Number, strings.Join(silent, ", "))
 			q.trialsForge().ClosePull(ctx, c.Repo, e.Check)
 			if err := q.trialsForge().ReopenPull(ctx, c.Repo, e.Check); err != nil {
 				q.logf("#%d: its check #%d can't be opened again: %v", e.Number, e.Check, err)
 			}
 			e.Retried, e.Pushed = true, q.now()
-		case q.now().Sub(e.Pushed) > c.Timeout:
-			if q.fail(ctx, i, "failed", fmt.Sprintf("its check gave no result in %s, twice", c.Timeout),
-				fmt.Sprintf("Its check (#%d) gave no result in %s, and none again when it was started once more: %s. Nothing is wrong with it that is known: ask for its merge again.", e.Check, c.Timeout, strings.Join(silent, ", "))) {
+		case len(silent) > 0:
+			if q.fail(ctx, i, "failed", "its check gave no result in time, twice",
+				fmt.Sprintf("Its check (#%d) gave no result in time, and none again when it was started once more: %s. Nothing is wrong with it that is known: ask for its merge again.", e.Check, strings.Join(silent, ", "))) {
 				i--
 			}
 		}
