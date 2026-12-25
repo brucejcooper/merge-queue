@@ -187,7 +187,8 @@ that left, with why.
   `checks_if_changed` is a status and the paths it is for. A trial needs it when it differs from its first parent
   (the branch, or the trial ahead) at one of them: its own pull request's change, as it merges, not that of one ahead,
   which has passed its own before this one's turn. `git diff --no-renames`, so a file moved away counts; a path is
-  a file or a directory, never a pattern. It is asked at each look, so a new configuration counts for trials already made.
+  a file or a directory, never a pattern, though the workflow's own may be (`machine/**` there is `machine` here). It is asked at each look, so a new configuration counts for trials already made, but for one
+  that has passed. A path that can match nothing (a pattern, a slash at an end) stops the queue at its start: it would let in what it was to hold.
   The repository's side is a workflow of its own with `on.pull_request_target.paths`, which the forge applies itself, so for the others nothing starts.
   Not a second job in pr.yml: Forgejo 15 leaves a job's `if:` to the runner (`services/actions/job_emitter.go`), so
   a job that has nothing to do still waits for a machine with its label, and every merge with it.

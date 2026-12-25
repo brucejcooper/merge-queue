@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +42,7 @@ type Forge interface {
 // Git is what the queue asks of git (gitx.Git).
 type Git interface {
 	Fetch(ctx context.Context, branch string, pulls ...int64) error
-	Has(ctx context.Context, sha string) bool
+	Has(ctx context.Context, sha string) (bool, error)
 	Tree(ctx context.Context, sha string) (string, error)
 	Rev(ctx context.Context, ref string) (string, error)
 	Changes(ctx context.Context, sha string, paths []string) (bool, error)
@@ -75,6 +76,22 @@ type Config struct {
 type CheckIf struct {
 	Check string   `json:"check"`
 	Paths []string `json:"paths"`
+}
+
+// sound: each of ChecksIf can match. A pattern (the forge's own `paths` takes them) is a name that no
+// file has, so its check would never be asked for, and nobody would hear of it.
+func (c Config) sound() error {
+	for _, i := range c.ChecksIf {
+		if i.Check == "" || len(i.Paths) == 0 {
+			return fmt.Errorf("checks_if_changed: a check and its paths, both: %+v", i)
+		}
+		for _, p := range i.Paths {
+			if p == "" || strings.ContainsAny(p, "*?[!\\") || path.Clean(p) != p || path.IsAbs(p) || p == "." || strings.HasPrefix(p, "..") {
+				return fmt.Errorf("checks_if_changed: %s: %q is no file or directory as git names it from the top, such as deploy/machine (no pattern, no slash at either end)", i.Check, p)
+			}
+		}
+	}
+	return nil
 }
 
 // Entry is a pull request in the queue.
@@ -163,6 +180,9 @@ func (q *Queue) Load() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	defer q.keepView()
+	if err := q.C.sound(); err != nil {
+		return err
+	}
 	q.s = State{Repo: q.C.Repo, Branch: q.C.Branch}
 	b, err := os.ReadFile(q.File)
 	if os.IsNotExist(err) {
@@ -316,7 +336,9 @@ func (q *Queue) tick(ctx context.Context) error {
 		return fmt.Errorf("the branch can't be read: %w", err)
 	}
 	if main != q.s.Main {
-		if !q.G.Has(ctx, main) {
+		if here, err := q.G.Has(ctx, main); err != nil {
+			return err
+		} else if !here {
 			if err := q.G.Fetch(ctx, c.Branch); err != nil {
 				return err
 			}
@@ -675,7 +697,9 @@ func (q *Queue) trials(ctx context.Context) error {
 		if err := q.G.Fetch(ctx, c.Branch, e.Number); err != nil {
 			return err
 		}
-		if !q.G.Has(ctx, on) {
+		if here, err := q.G.Has(ctx, on); err != nil {
+			return err
+		} else if !here {
 			q.resetFrom(0) // lost from the cache: all are made again
 			return nil
 		}
@@ -754,9 +778,13 @@ func (q *Queue) checks(ctx context.Context) error {
 		if e.Trial == "" || e.Passed {
 			continue
 		}
-		if len(c.ChecksIf) > 0 && !q.G.Has(ctx, e.Trial) {
-			q.resetFrom(i) // lost from the cache: made again at the next look
-			return nil
+		if len(c.ChecksIf) > 0 {
+			if here, err := q.G.Has(ctx, e.Trial); err != nil {
+				return err
+			} else if !here {
+				q.resetFrom(i) // lost from the cache: made again at the next look
+				return nil
+			}
 		}
 		wants, err := q.needs(ctx, e)
 		if err != nil {

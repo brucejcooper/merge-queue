@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,7 +36,7 @@ func (g *Git) run(ctx context.Context, env []string, args ...string) (string, er
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if err != nil {
-		return out.String(), fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+		return out.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
@@ -64,10 +65,15 @@ func (g *Git) Fetch(ctx context.Context, branch string, pulls ...int64) error {
 	return err
 }
 
-// Has: the commit is here.
-func (g *Git) Has(ctx context.Context, sha string) bool {
-	_, err := g.run(ctx, nil, "cat-file", "-e", sha+"^{commit}")
-	return err == nil
+// Has: the commit is here. An error is that git couldn't say (it was stopped, its directory can't be
+// read), which is never a no: on a no the queue throws trials away.
+func (g *Git) Has(ctx context.Context, sha string) (bool, error) {
+	_, err := g.run(ctx, nil, "rev-parse", "-q", "--verify", sha+"^{commit}")
+	var no *exec.ExitError
+	if errors.As(err, &no) && no.ExitCode() == 1 && ctx.Err() == nil {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Tree is a commit's tree.

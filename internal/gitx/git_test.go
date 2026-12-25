@@ -68,6 +68,21 @@ func TestChangesIsOfTheTrialsOwn(t *testing.T) {
 			t.Errorf("%s: %v, %v", c.name, got, err)
 		}
 	}
+	none := strings.Repeat("0", 39) + "1"
+	if here, err := g.Has(ctx, first); !here || err != nil {
+		t.Errorf("a commit that is there: %v, %v", here, err)
+	}
+	if here, err := g.Has(ctx, none); here || err != nil {
+		t.Errorf("one that isn't: %v, %v", here, err)
+	}
+	ended, end := context.WithCancel(ctx)
+	end()
+	if _, err := g.Has(ended, first); err == nil {
+		t.Error("stopped before it could say, it says")
+	}
+	if _, err := (&Git{Dir: t.TempDir()}).Has(ctx, first); err == nil {
+		t.Error("with no repository there, it says")
+	}
 	if _, err := g.Changes(ctx, strings.Repeat("0", 40), []string{"vault"}); err == nil {
 		t.Error("a commit that isn't there changes nothing, it says")
 	}

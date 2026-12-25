@@ -757,6 +757,42 @@ func TestALostCacheIsMadeAgainBeforeItsPathsAreRead(t *testing.T) {
 	x.until("#v merged", func() bool { return x.pull(v).Merged })
 }
 
+// stopping ends the look it is in as the forge is asked who joins: a deploy's SIGTERM, or a look out of time.
+type stopping struct {
+	Forge
+	at   int64 // one that isn't in the queue: those in it are read earlier in a look
+	stop func()
+}
+
+func (f stopping) Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error) {
+	if n == f.at {
+		f.stop()
+	}
+	return f.Forge.Scheduled(ctx, repo, n)
+}
+
+// Stopped in the middle of a look, the queue keeps the trials whose checks run: that git was
+// stopped before it could say whether it has one doesn't make it lost.
+func TestALookCutShortKeepsTheRunningTrials(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Timeout = time.Hour
+	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
+	x.until("#v's own check passed", func() bool { return x.checked(v) })
+	was, _ := x.entry(v)
+	w := x.pr("w", map[string]string{"w.txt": "w\n"}, false) // not asked for: its schedule is looked at
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := false
+	x.q.F = stopping{x.as[account], w, func() { stopped = true; stop() }}
+	x.q.Tick(ctx)
+	if !stopped {
+		t.Fatal("nobody's schedule was read: this shows nothing")
+	}
+	x.q = x.queue(t.TempDir())
+	if e, in := x.entry(v); !in || was.Trial == "" || e.Trial != was.Trial {
+		t.Fatalf("its trial was %s, and is %s after the stop", was.Trial, e.Trial)
+	}
+}
+
 func TestARestartGoesOnWhereItWas(t *testing.T) {
 	x := newFx(t)
 	r1 := x.pr("r1", map[string]string{"r1.txt": "1\n"}, true)
