@@ -49,6 +49,7 @@ func newFx(t *testing.T) *fx {
 	if path == "" {
 		t.Skip("MQ_FORGE_JSON not set: no throwaway forge")
 	}
+	t.Parallel() // each has a repository of its own, and mostly waits for the forge
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +92,8 @@ const account = "merge-queue"
 func (x *fx) queue(cache string) *Queue {
 	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx},
 		ChecksIf: []CheckIf{{Check: vaultCtx, Paths: []string{"vault", "lock"}}}, Approvers: []string{"aae-review", "ann"},
-		Approvals: 1, AtOnce: 2, Timeout: 4 * time.Second, Context: "merge-queue", Tell: "bruce"}
+		Timeout:   time.Hour, // a test that isn't about it never meets it, however busy the machine
+		Approvals: 1, AtOnce: 2, Context: "merge-queue", Tell: "bruce"}
 	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
 		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
 	q := &Queue{C: c, F: x.as[account], T: x.as[trials], G: g, File: x.file, Log: testLogger(x.t)}
@@ -593,14 +595,12 @@ func (x *fx) held(n int64, why string) Entry {
 // #736 behind #692): the fault is the first's, which leaves, and the second is checked without it.
 func TestTheSecondFailsBeforeTheFirstWhoseFaultItIs(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	a := x.pr("a", map[string]string{"FAIL": "a\n"}, true)
 	b := x.pr("b", map[string]string{"b.txt": "b\n"}, true)
 	x.late = map[int64]bool{a: true}
 	was := x.held(b, "its check failed")
 	// A restart forgets nothing of it.
 	x.q = x.queue(t.TempDir())
-	x.q.C.Timeout = time.Minute
 	if e, _ := x.entry(b); e.Held == "" || e.Trial != was.Trial {
 		t.Fatalf("after a restart: %+v", e)
 	}
@@ -620,7 +620,6 @@ func TestTheSecondFailsBeforeTheFirstWhoseFaultItIs(t *testing.T) {
 // with its log.
 func TestTheSecondFailsBeforeTheFirstPasses(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	x.q.F = logged{x.as[account]}
 	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
 	b := x.pr("b", map[string]string{"FAIL": "b\n"}, true)
@@ -641,7 +640,6 @@ func TestTheSecondFailsBeforeTheFirstPasses(t *testing.T) {
 // A held one whose check is run again by hand, and passes, is held no more.
 func TestAHeldOneRunAgainIsReadAgain(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
 	b := x.pr("b", map[string]string{"FAIL": "b\n"}, true)
 	x.late = map[int64]bool{a: true}
@@ -658,7 +656,6 @@ func TestAHeldOneRunAgainIsReadAgain(t *testing.T) {
 // the second, which merges onto main as it is, goes in.
 func TestAConflictWithOneThatFailsIsNoFault(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	a := x.pr("a", map[string]string{"FAIL": "a\n", "same.txt": "a\n"}, true)
 	b := x.pr("b", map[string]string{"same.txt": "b\n"}, true)
 	x.late = map[int64]bool{a: true}
@@ -683,6 +680,7 @@ func TestAConflictLeaves(t *testing.T) {
 
 func TestACheckThatNeverReportsIsRunOnceMoreThenFails(t *testing.T) {
 	x := newFx(t)
+	x.q.C.Timeout = 4 * time.Second
 	s := x.pr("s", map[string]string{"SILENT": "s\n"}, true)
 	x.until("retried", func() bool { e, ok := x.entry(s); return ok && e.Retried })
 	x.until("gone", func() bool { _, ok := x.gone(s); return ok })
@@ -706,7 +704,6 @@ func (x *fx) checked(n int64) bool {
 func TestACheckOfNamedPathsHoldsOnlyWhatChangesThem(t *testing.T) {
 	x := newFx(t)
 	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
-	x.q.C.Timeout = time.Hour
 	x.until("#v's own check passed", func() bool { return x.checked(v) })
 	b := x.pr("b", map[string]string{"vault.txt": "b\n"}, true)
 	x.until("#b passed behind it", func() bool { e, _ := x.entry(b); return e.Passed })
@@ -732,6 +729,7 @@ func TestAFailedCheckOfNamedPathsLeaves(t *testing.T) {
 // A check of named paths that never reports fails it, like the repository's own, and is named.
 func TestACheckOfNamedPathsThatNeverReportsFails(t *testing.T) {
 	x := newFx(t)
+	x.q.C.Timeout = 4 * time.Second
 	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
 	x.until("#v failed", func() bool { g, ok := x.gone(v); return ok && g.Result == "failed" })
 	if x.pull(v).Merged || !strings.Contains(x.comments(v), vaultCtx+" (never seen)") {
@@ -742,12 +740,10 @@ func TestACheckOfNamedPathsThatNeverReportsFails(t *testing.T) {
 // Its trials lost with git's cache, the queue makes them again rather than guess what they change.
 func TestALostCacheIsMadeAgainBeforeItsPathsAreRead(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Hour
 	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
 	x.until("#v's own check passed", func() bool { return x.checked(v) })
 	was, _ := x.entry(v)
 	x.q = x.queue(t.TempDir())
-	x.q.C.Timeout = time.Hour
 	x.until("#v's trial made again", func() bool { e, _ := x.entry(v); return e.Trial != "" && e.Trial != was.Trial })
 	x.until("#v's own check passed again", func() bool { return x.checked(v) })
 	if x.pull(v).Merged {
@@ -775,7 +771,6 @@ func (f stopping) Scheduled(ctx context.Context, repo string, n int64) (bool, st
 // stopped before it could say whether it has one doesn't make it lost.
 func TestALookCutShortKeepsTheRunningTrials(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Hour
 	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
 	x.until("#v's own check passed", func() bool { return x.checked(v) })
 	was, _ := x.entry(v)
@@ -1242,9 +1237,7 @@ func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			x := newFx(t)
 			x.blocks(false) // so that the forge doesn't merge it at once
-			was := releaseWait
-			releaseWait = c.wait
-			defer func() { releaseWait = was }()
+			x.q.C.Release = c.wait
 			d := &deaf{Forge: x.as[account]}
 			x.q.F = d
 			r := x.pr("r", map[string]string{"r.txt": "r\n"}, false)
@@ -1317,9 +1310,7 @@ func TestWhereTheForgeBlocksOnThemNoCheckIsSpent(t *testing.T) {
 func TestOneTheForgeDoesntMergeSaysWhoseRequestItCounts(t *testing.T) {
 	x := newFx(t)
 	x.blocks(false)
-	was := releaseWait
-	releaseWait = 5 * time.Second
-	defer func() { releaseWait = was }()
+	x.q.C.Release = 5 * time.Second
 	u := x.pr("u", map[string]string{"u.txt": "u\n"}, false)
 	x.review("ann", u, "REQUEST_CHANGES", "", "not like this")
 	x.push(u, "u", "mended.txt", "mended\n")

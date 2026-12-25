@@ -13,7 +13,9 @@ trap 'kill "$(cat "$work/forge/pid" 2>/dev/null)" 2>/dev/null || true; rm -rf "$
 go vet ./...
 export MQ_FORGE_JSON
 MQ_FORGE_JSON=$(tests/forge.sh "$work/forge")
-go test -count=1 -v ./... 2>&1 | tee "$work/test.txt" | grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic)' || true
+# Side by side: the queue's tests mostly wait for the forge. One after another they had grown to Go's
+# ten minutes for a package (AAE t-4132), of the thirty this check has (pr.yml).
+go test -count=1 -parallel 4 -timeout 20m -v ./... 2>&1 | tee "$work/test.txt" | grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic)' || true
 grep -qE '^(FAIL|--- FAIL|panic)' "$work/test.txt" && { echo "== a test failed"; grep -E -B2 -A20 '^--- FAIL|^panic' "$work/test.txt" | head -200; exit 1; }
 grep -q '^ok' "$work/test.txt" || { echo "== the tests didn't run"; tail -50 "$work/test.txt"; exit 1; }
 if grep -q -- '--- SKIP' "$work/test.txt"; then

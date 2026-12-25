@@ -103,7 +103,7 @@ func (q *Queue) sayAgainst(ctx context.Context, p forge.Pull, asked time.Time, a
 
 // unmerged is why the forge didn't merge one that passed, as far as can be told, in short and at length.
 func (q *Queue) unmerged(ctx context.Context, e Entry) (string, string) {
-	long := fmt.Sprintf("It passed, and its status was set, but the forge didn't merge it within %s", releaseWait)
+	long := fmt.Sprintf("It passed, and its status was set, but the forge didn't merge it within %s", q.C.release())
 	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
 	if err != nil {
 		q.logf("#%d: its reviews can't be read: %v", e.Number, err)

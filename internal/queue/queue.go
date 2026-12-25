@@ -63,6 +63,7 @@ type Config struct {
 	Approvals int           `json:"approvals"` // how many are needed
 	AtOnce    int           `json:"at_once"`   // how many trials are checked at once
 	Timeout   time.Duration `json:"-"`         // how long a trial's check may give no result
+	Release   time.Duration `json:"-"`         // how long the forge may take to merge one let go; 0: releaseWait
 	Context   string        `json:"context"`   // the queue's own status: merge-queue
 	Tell      string        `json:"tell"`      // who is told of what went round the queue
 	Page      string        `json:"page"`      // the queue's page, for links
@@ -76,6 +77,13 @@ type Config struct {
 type CheckIf struct {
 	Check string   `json:"check"`
 	Paths []string `json:"paths"`
+}
+
+func (c Config) release() time.Duration {
+	if c.Release == 0 {
+		return releaseWait
+	}
+	return c.Release
 }
 
 // sound: each of ChecksIf can match. A pattern (the forge's own `paths` takes them) is a name that no
@@ -145,7 +153,7 @@ type State struct {
 const goneKept = 50
 
 // releaseWait is how long the forge may take to merge one whose status says it passed.
-var releaseWait = 15 * time.Minute
+const releaseWait = 15 * time.Minute
 
 // Queue is one branch's.
 type Queue struct {
@@ -862,7 +870,7 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 	case unread[e.Number] && e.Released.IsZero():
 		// Its approval and reviews weren't read in this look: let go only once they are.
 	case !e.Released.IsZero():
-		if q.now().Sub(e.Released) > releaseWait {
+		if q.now().Sub(e.Released) > q.C.release() {
 			why, long := q.unmerged(ctx, *e)
 			q.fail(ctx, 0, "failed", why, long)
 		}
