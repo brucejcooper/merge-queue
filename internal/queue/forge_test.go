@@ -28,6 +28,9 @@ import (
 
 const checkCtx = "pr / check (pull_request_target)"
 
+// vaultCtx is a check that only a pull request which changes vault/ or lock needs.
+const vaultCtx = "vault / test (pull_request_target)"
+
 type fx struct {
 	t    *testing.T
 	url  string
@@ -38,6 +41,7 @@ type fx struct {
 	q    *Queue
 	file string
 	late map[int64]bool // the check of these gives no result yet
+	also string         // the state the check of vault/ comes to, on every trial; empty: it is never seen
 }
 
 func newFx(t *testing.T) *fx {
@@ -45,6 +49,7 @@ func newFx(t *testing.T) *fx {
 	if path == "" {
 		t.Skip("MQ_FORGE_JSON not set: no throwaway forge")
 	}
+	t.Parallel() // each has a repository of its own, and mostly waits for the forge
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -85,8 +90,10 @@ const trials = "merge-queue-trials"
 const account = "merge-queue"
 
 func (x *fx) queue(cache string) *Queue {
-	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx}, Approvers: []string{"aae-review", "ann"},
-		Approvals: 1, AtOnce: 2, Timeout: 4 * time.Second, Context: "merge-queue", Tell: "bruce"}
+	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx},
+		ChecksIf: []CheckIf{{Check: vaultCtx, Paths: []string{"vault", "lock"}}}, Approvers: []string{"aae-review", "ann"},
+		Timeout:   time.Hour, // a test that isn't about it never meets it, however busy the machine
+		Approvals: 1, AtOnce: 2, Context: "merge-queue", Tell: "bruce"}
 	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
 		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
 	q := &Queue{C: c, F: x.as[account], T: x.as[trials], G: g, File: x.file, Log: testLogger(x.t)}
@@ -244,6 +251,11 @@ func (x *fx) ci() {
 			continue
 		}
 		st, _ := x.as["bruce"].Statuses(ctx, x.repo, p.Head)
+		if _, done := st[vaultCtx]; !done && x.also != "" {
+			if err := x.as["bruce"].SetStatus(ctx, x.repo, p.Head, forge.Status{Context: vaultCtx, State: x.also, Description: "stand-in"}); err != nil && forge.Code(err) != http.StatusNotFound {
+				x.t.Fatal(err)
+			}
+		}
 		if _, done := st[checkCtx]; done {
 			continue
 		}
@@ -583,14 +595,12 @@ func (x *fx) held(n int64, why string) Entry {
 // #736 behind #692): the fault is the first's, which leaves, and the second is checked without it.
 func TestTheSecondFailsBeforeTheFirstWhoseFaultItIs(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	a := x.pr("a", map[string]string{"FAIL": "a\n"}, true)
 	b := x.pr("b", map[string]string{"b.txt": "b\n"}, true)
 	x.late = map[int64]bool{a: true}
 	was := x.held(b, "its check failed")
 	// A restart forgets nothing of it.
 	x.q = x.queue(t.TempDir())
-	x.q.C.Timeout = time.Minute
 	if e, _ := x.entry(b); e.Held == "" || e.Trial != was.Trial {
 		t.Fatalf("after a restart: %+v", e)
 	}
@@ -610,7 +620,6 @@ func TestTheSecondFailsBeforeTheFirstWhoseFaultItIs(t *testing.T) {
 // with its log.
 func TestTheSecondFailsBeforeTheFirstPasses(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	x.q.F = logged{x.as[account]}
 	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
 	b := x.pr("b", map[string]string{"FAIL": "b\n"}, true)
@@ -631,7 +640,6 @@ func TestTheSecondFailsBeforeTheFirstPasses(t *testing.T) {
 // A held one whose check is run again by hand, and passes, is held no more.
 func TestAHeldOneRunAgainIsReadAgain(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
 	b := x.pr("b", map[string]string{"FAIL": "b\n"}, true)
 	x.late = map[int64]bool{a: true}
@@ -648,7 +656,6 @@ func TestAHeldOneRunAgainIsReadAgain(t *testing.T) {
 // the second, which merges onto main as it is, goes in.
 func TestAConflictWithOneThatFailsIsNoFault(t *testing.T) {
 	x := newFx(t)
-	x.q.C.Timeout = time.Minute
 	a := x.pr("a", map[string]string{"FAIL": "a\n", "same.txt": "a\n"}, true)
 	b := x.pr("b", map[string]string{"same.txt": "b\n"}, true)
 	x.late = map[int64]bool{a: true}
@@ -673,11 +680,111 @@ func TestAConflictLeaves(t *testing.T) {
 
 func TestACheckThatNeverReportsIsRunOnceMoreThenFails(t *testing.T) {
 	x := newFx(t)
+	x.q.C.Timeout = 4 * time.Second
 	s := x.pr("s", map[string]string{"SILENT": "s\n"}, true)
 	x.until("retried", func() bool { e, ok := x.entry(s); return ok && e.Retried })
 	x.until("gone", func() bool { _, ok := x.gone(s); return ok })
 	if g, _ := x.gone(s); g.Result != "failed" || !strings.Contains(g.Why, "no result") {
 		t.Fatalf("%+v", g)
+	}
+}
+
+// checked: the repository's own check has passed on n's trial.
+func (x *fx) checked(n int64) bool {
+	e, in := x.entry(n)
+	if !in || e.Trial == "" {
+		return false
+	}
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, e.Trial)
+	return err == nil && st[checkCtx].State == "success"
+}
+
+// One that changes what a further check is for waits for that one too, and merges once it passed.
+// One behind it that doesn't, made on it, needs no such check of its own.
+func TestACheckOfNamedPathsHoldsOnlyWhatChangesThem(t *testing.T) {
+	x := newFx(t)
+	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
+	x.until("#v's own check passed", func() bool { return x.checked(v) })
+	b := x.pr("b", map[string]string{"vault.txt": "b\n"}, true)
+	x.until("#b passed behind it", func() bool { e, _ := x.entry(b); return e.Passed })
+	if e, in := x.entry(v); !in || e.Passed || x.pull(v).Merged {
+		t.Fatalf("let go without the check of vault/, which nobody has seen: %+v", e)
+	}
+	x.also = "success"
+	x.until("both merged", func() bool { return x.pull(v).Merged && x.pull(b).Merged })
+}
+
+func TestAFailedCheckOfNamedPathsLeaves(t *testing.T) {
+	x := newFx(t)
+	x.also = "failure"
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a merged: it needn't pass there", func() bool { return x.pull(a).Merged })
+	l := x.pr("l", map[string]string{"lock": "l\n"}, true)
+	x.until("#l gone", func() bool { _, ok := x.gone(l); return ok })
+	if g, _ := x.gone(l); g.Result != "failed" || x.pull(l).Merged || !strings.Contains(x.comments(l), vaultCtx) {
+		t.Fatalf("%+v; comments: %s", g, x.comments(l))
+	}
+}
+
+// A check of named paths that never reports fails it, like the repository's own, and is named.
+func TestACheckOfNamedPathsThatNeverReportsFails(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Timeout = 4 * time.Second
+	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
+	x.until("#v failed", func() bool { g, ok := x.gone(v); return ok && g.Result == "failed" })
+	if x.pull(v).Merged || !strings.Contains(x.comments(v), vaultCtx+" (never seen)") {
+		t.Fatalf("merged %v; comments: %s", x.pull(v).Merged, x.comments(v))
+	}
+}
+
+// Its trials lost with git's cache, the queue makes them again rather than guess what they change.
+func TestALostCacheIsMadeAgainBeforeItsPathsAreRead(t *testing.T) {
+	x := newFx(t)
+	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
+	x.until("#v's own check passed", func() bool { return x.checked(v) })
+	was, _ := x.entry(v)
+	x.q = x.queue(t.TempDir())
+	x.until("#v's trial made again", func() bool { e, _ := x.entry(v); return e.Trial != "" && e.Trial != was.Trial })
+	x.until("#v's own check passed again", func() bool { return x.checked(v) })
+	if x.pull(v).Merged {
+		t.Fatal("merged without the check of vault/")
+	}
+	x.also = "success"
+	x.until("#v merged", func() bool { return x.pull(v).Merged })
+}
+
+// stopping ends the look it is in as the forge is asked who joins: a deploy's SIGTERM, or a look out of time.
+type stopping struct {
+	Forge
+	at   int64 // one that isn't in the queue: those in it are read earlier in a look
+	stop func()
+}
+
+func (f stopping) Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error) {
+	if n == f.at {
+		f.stop()
+	}
+	return f.Forge.Scheduled(ctx, repo, n)
+}
+
+// Stopped in the middle of a look, the queue keeps the trials whose checks run: that git was
+// stopped before it could say whether it has one doesn't make it lost.
+func TestALookCutShortKeepsTheRunningTrials(t *testing.T) {
+	x := newFx(t)
+	v := x.pr("v", map[string]string{"vault/v.txt": "v\n"}, true)
+	x.until("#v's own check passed", func() bool { return x.checked(v) })
+	was, _ := x.entry(v)
+	w := x.pr("w", map[string]string{"w.txt": "w\n"}, false) // not asked for: its schedule is looked at
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := false
+	x.q.F = stopping{x.as[account], w, func() { stopped = true; stop() }}
+	x.q.Tick(ctx)
+	if !stopped {
+		t.Fatal("nobody's schedule was read: this shows nothing")
+	}
+	x.q = x.queue(t.TempDir())
+	if e, in := x.entry(v); !in || was.Trial == "" || e.Trial != was.Trial {
+		t.Fatalf("its trial was %s, and is %s after the stop", was.Trial, e.Trial)
 	}
 }
 
@@ -1130,9 +1237,7 @@ func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			x := newFx(t)
 			x.blocks(false) // so that the forge doesn't merge it at once
-			was := releaseWait
-			releaseWait = c.wait
-			defer func() { releaseWait = was }()
+			x.q.C.Release = c.wait
 			d := &deaf{Forge: x.as[account]}
 			x.q.F = d
 			r := x.pr("r", map[string]string{"r.txt": "r\n"}, false)
@@ -1205,9 +1310,7 @@ func TestWhereTheForgeBlocksOnThemNoCheckIsSpent(t *testing.T) {
 func TestOneTheForgeDoesntMergeSaysWhoseRequestItCounts(t *testing.T) {
 	x := newFx(t)
 	x.blocks(false)
-	was := releaseWait
-	releaseWait = 5 * time.Second
-	defer func() { releaseWait = was }()
+	x.q.C.Release = 5 * time.Second
 	u := x.pr("u", map[string]string{"u.txt": "u\n"}, false)
 	x.review("ann", u, "REQUEST_CHANGES", "", "not like this")
 	x.push(u, "u", "mended.txt", "mended\n")

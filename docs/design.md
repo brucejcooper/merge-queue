@@ -30,8 +30,8 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
    the repository's check (pr.yml's `concurrency`) ends the one before. A conflict with one ahead that
    hasn't passed doesn't take it out yet (step 5), and nothing is tried behind one so held.
-5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`) is
-   `success` on its commit. What goes wrong with a trial (its check fails, or in
+5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`), and each of
+   `checks_if_changed` that its pull request needs (D11), is `success` on its commit. What goes wrong with a trial (its check fails, or in
    step 4 it conflicts) counts against its pull request only when all those ahead of it have
    passed, or it is at the front; a check behind can end before the one it was made on (2026-12-23:
    #736 was thrown out for #692's fault). Until then it is **held**: it keeps its place, its status
@@ -182,6 +182,21 @@ that left, with why.
   queue's account can't read it (403; `GET /branches/<branch>` leaves it out). Then every request the forge
   counts (`official`) holds, and no check is spent. If the two disagree, one that passed isn't merged,
   and what is said on it names the request and this setting.
+
+- **D11 A check only some need: the queue works out which, from the trial** (2026-12-25, AAE's t-4132). Each of
+  `checks_if_changed` is a status and the paths it is for. A trial needs it when it differs from its first parent
+  (the branch, or the trial ahead) at one of them: its own pull request's change, as it merges, not that of one ahead,
+  which has passed its own before this one's turn. `git diff --no-renames`, so a file moved away counts; a path is
+  a file or a directory, never a pattern, though the workflow's own may be (`machine/**` there is `machine` here). It is asked at each look, so a new configuration counts for trials already made, but for one
+  that has passed. A path that can match nothing (a pattern, a slash at an end) stops the queue at its start: it would let in what it was to hold.
+  The repository's side is a workflow of its own with `on.pull_request_target.paths`, which the forge applies itself, so for the others nothing starts.
+  Not a second job in pr.yml: Forgejo 15 leaves a job's `if:` to the runner (`services/actions/job_emitter.go`), so
+  a job that has nothing to do still waits for a machine with its label, and every merge with it.
+  Not "whatever status is there must pass": a workflow that didn't start leaves none, and the pull request would
+  go in unchecked. So the paths are written twice, in the workflow and here. One missing in the workflow stops such a merge (no result, step 5, and which
+  check is said); **one missing here lets it in**, so the queue's list is the one that counts. The workflow also starts for a trial
+  with such a change ahead of it (the forge compares with the branch): the queue doesn't wait for that one, and the
+  workflow does well to end at once when `HEAD^1..HEAD` changes none of them.
 
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 

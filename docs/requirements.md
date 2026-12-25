@@ -22,6 +22,10 @@ inside a batch could not be traced to its own merge.
   comes: the branch, those ahead of it in the queue, and itself. Pipelined: the next one's check
   starts without waiting for the one ahead to finish, as many at once as the runner has slots
   for checks (two now).
+- **REQ-13 A check only some need.** A repository can name a check that a pull request must pass only
+  if its own change is at one of the paths named with it: one that is too long, or needs too rare a machine, for every
+  merge. Such a pull request doesn't merge without it, also when that check never starts. The others don't need it.
+  Those behind such a one wait for it as for any other ahead of them (REQ-3), and no longer. (AAE's t-4132: the whole secrets machine tried in a VM, 20 minutes on the one machine that can.)
 - **REQ-3 Merged by itself, in order.** When the one at the front has passed, that pull
   request is merged, by its own merge commit, and the forge shows it merged. Then the next.
   Never one before those ahead of it, and nothing is ever merged that stands for several.

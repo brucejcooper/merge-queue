@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,7 +36,7 @@ func (g *Git) run(ctx context.Context, env []string, args ...string) (string, er
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if err != nil {
-		return out.String(), fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+		return out.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
@@ -64,10 +65,15 @@ func (g *Git) Fetch(ctx context.Context, branch string, pulls ...int64) error {
 	return err
 }
 
-// Has: the commit is here.
-func (g *Git) Has(ctx context.Context, sha string) bool {
-	_, err := g.run(ctx, nil, "cat-file", "-e", sha+"^{commit}")
-	return err == nil
+// Has: the commit is here. An error is that git couldn't say (it was stopped, its directory can't be
+// read), which is never a no: on a no the queue throws trials away.
+func (g *Git) Has(ctx context.Context, sha string) (bool, error) {
+	_, err := g.run(ctx, nil, "rev-parse", "-q", "--verify", sha+"^{commit}")
+	var no *exec.ExitError
+	if errors.As(err, &no) && no.ExitCode() == 1 && ctx.Err() == nil {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Tree is a commit's tree.
@@ -91,6 +97,14 @@ func (g *Git) Merge(ctx context.Context, on, head, message string) (sha, tree st
 		"GIT_AUTHOR_DATE=" + now, "GIT_COMMITTER_DATE=" + now}
 	sha, err = g.run(ctx, env, "commit-tree", tree, "-p", on, "-p", head, "-m", message)
 	return sha, tree, false, err
+}
+
+// Changes: what a trial (Merge's commit) brings to the one it was made on differs at one of the
+// paths, each a file or a directory, taken as it is written. A file moved away counts as changed.
+func (g *Git) Changes(ctx context.Context, sha string, paths []string) (bool, error) {
+	args := []string{"diff", "--name-only", "--no-renames", sha + "^1", sha, "--"}
+	out, err := g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
+	return out != "", err
 }
 
 // Push puts a commit at a branch of the fork, whatever was there.
