@@ -148,7 +148,7 @@ func (q *Queue) sayAgainst(ctx context.Context, p forge.Pull, asked time.Time, a
 	if q.s.Told[key] {
 		return
 	}
-	// The comment before the status, as in fail.
+	// The comment before the status, as in say.
 	if err := q.F.Comment(ctx, q.C.Repo, p.Number, fmt.Sprintf("**Not in the merge queue: %s.**\n\n%sNothing is checked until then. "+
 		"If the request is taken back or answered with an approval, this commit joins by itself.", holds(against), long)); err != nil {
 		q.logf("#%d: can't comment: %v", p.Number, err)
@@ -158,9 +158,8 @@ func (q *Queue) sayAgainst(ctx context.Context, p forge.Pull, asked time.Time, a
 		q.s.Told = map[string]bool{}
 	}
 	q.s.Told[key] = true
-	if err := q.F.SetStatus(ctx, q.C.Repo, p.Head, forge.Status{Context: q.C.Context, State: "failure", Description: holds(against), TargetURL: q.C.Page}); err != nil {
-		q.logf("#%d: its status can't be set: %v", p.Number, err)
-	}
+	q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("that #%d doesn't join", p.Number), Number: p.Number, Head: p.Head,
+		Status: &forge.Status{Context: q.C.Context, State: "failure", Description: holds(against), TargetURL: q.C.Page}})
 	q.logf("#%d doesn't join: %s", p.Number, holds(against))
 }
 
