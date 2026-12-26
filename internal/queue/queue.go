@@ -58,7 +58,9 @@ type Config struct {
 	ForkOwner string   `json:"fork_owner"` // the queue account, whose fork holds the trial branches
 	Checks    []string `json:"checks"`     // the statuses a trial must pass: pr / check (pull_request_target)
 	// Statuses that only a trial whose own pull request changes one of their paths must pass (design.md D11).
-	ChecksIf  []CheckIf     `json:"checks_if_changed"`
+	ChecksIf []CheckIf `json:"checks_if_changed"`
+	// What goes in only with one person's approval, whoever else approved it (design.md D12).
+	Guards    []Guard       `json:"approval_if_changed"`
 	Approvers []string      `json:"approvers"` // whose approvals count
 	Approvals int           `json:"approvals"` // how many are needed
 	AtOnce    int           `json:"at_once"`   // how many trials are checked at once
@@ -81,6 +83,12 @@ type CheckIf struct {
 	Timeout string `json:"timeout"`
 }
 
+// Guard is what only By lets in: a change, as it merges, at one of the paths, each as CheckIf's.
+type Guard struct {
+	By    string   `json:"by"`
+	Paths []string `json:"paths"`
+}
+
 func (c Config) release() time.Duration {
 	if c.Release == 0 {
 		return releaseWait
@@ -88,9 +96,17 @@ func (c Config) release() time.Duration {
 	return c.Release
 }
 
-// sound: each of ChecksIf can match. A pattern (the forge's own `paths` takes them) is a name that no
-// file has, so its check would never be asked for, and nobody would hear of it.
+// sound: each path of ChecksIf and Guards can match. A pattern (the forge's own `paths` takes them) is a name that no
+// file has, so its check, or approval, would never be asked for, and nobody would hear of it.
 func (c Config) sound() error {
+	match := func(what string, paths []string) error {
+		for _, p := range paths {
+			if p == "" || strings.ContainsAny(p, "*?[!\\") || path.Clean(p) != p || path.IsAbs(p) || p == "." || strings.HasPrefix(p, "..") {
+				return fmt.Errorf("%s: %q is no file or directory as git names it from the top, such as deploy/machine (no pattern, no slash at either end)", what, p)
+			}
+		}
+		return nil
+	}
 	for _, i := range c.ChecksIf {
 		if i.Check == "" || len(i.Paths) == 0 {
 			return fmt.Errorf("checks_if_changed: a check and its paths, both: %+v", i)
@@ -100,10 +116,16 @@ func (c Config) sound() error {
 				return fmt.Errorf("checks_if_changed: %s: %q is no time, such as 3h", i.Check, i.Timeout)
 			}
 		}
-		for _, p := range i.Paths {
-			if p == "" || strings.ContainsAny(p, "*?[!\\") || path.Clean(p) != p || path.IsAbs(p) || p == "." || strings.HasPrefix(p, "..") {
-				return fmt.Errorf("checks_if_changed: %s: %q is no file or directory as git names it from the top, such as deploy/machine (no pattern, no slash at either end)", i.Check, p)
-			}
+		if err := match("checks_if_changed: "+i.Check, i.Paths); err != nil {
+			return err
+		}
+	}
+	for _, g := range c.Guards {
+		if g.By == "" || len(g.Paths) == 0 {
+			return fmt.Errorf("approval_if_changed: whose approval and the paths, both: %+v", g)
+		}
+		if err := match("approval_if_changed: "+g.By, g.Paths); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -898,6 +920,12 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 			q.fail(ctx, 0, "failed", why, long)
 		}
 	case e.Passed && e.OnTree == q.s.MainTree:
+		if ok, err := q.guarded(ctx, *e); err != nil {
+			q.logf("#%d stays: whether it changes what only one person lets in can't be told: %v", e.Number, err)
+			return
+		} else if !ok {
+			return
+		}
 		desc := fmt.Sprintf("passed as it merges onto %s %s (tree %s)", q.C.Branch, short(q.s.Main), short(e.Tree))
 		e.Green = true // also if the call fails: its reply may be what was lost
 		if err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "success", Description: desc, TargetURL: q.checkURL(*e)}); err != nil {

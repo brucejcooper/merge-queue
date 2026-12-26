@@ -35,7 +35,7 @@ in
     queues = lib.mkOption {
       type = lib.types.listOf lib.types.attrs;
       default = [ ];
-      description = "Each: repo, branch, checks, checks_if_changed, approvers, approvals, at_once, tell, block_on_rejected_reviews (README.md).";
+      description = "Each: repo, branch, checks, checks_if_changed, approval_if_changed, approvers, approvals, at_once, tell, block_on_rejected_reviews (README.md).";
     };
   };
   config = lib.mkIf cfg.enable {

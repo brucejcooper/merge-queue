@@ -21,12 +21,7 @@ func (c Config) weigh(rs []forge.Review, head string) (approved bool, against []
 	counts := func(r forge.Review) bool {
 		return slices.ContainsFunc(c.Approvers, func(a string) bool { return strings.EqualFold(a, r.User) })
 	}
-	last := map[string]forge.Review{} // each one's latest verdict that stands
-	for _, r := range rs {
-		if !r.Gone {
-			last[strings.ToLower(r.User)] = r
-		}
-	}
+	last := latest(rs)
 	// seen: nobody approved the commit before the request. An approval that its giver's next one took
 	// the place of counts here too: the first is when the commit was looked at.
 	seen := func(r forge.Review) bool {
@@ -47,6 +42,57 @@ func (c Config) weigh(rs []forge.Review, head string) (approved bool, against []
 	}
 	slices.SortFunc(against, func(a, b forge.Review) int { return int(a.ID - b.ID) })
 	return got >= c.Approvals, against
+}
+
+// latest is each one's latest verdict that stands, by their name in small letters.
+func latest(rs []forge.Review) map[string]forge.Review {
+	last := map[string]forge.Review{}
+	for _, r := range rs {
+		if !r.Gone {
+			last[strings.ToLower(r.User)] = r
+		}
+	}
+	return last
+}
+
+// guarded: the first, passed, may be let go for all that Guards says. What it changes at their paths is read from its
+// trial, which is the merge that is about to be made; one that lacks an approval leaves (docs/design.md, D12).
+func (q *Queue) guarded(ctx context.Context, e Entry) (bool, error) {
+	if len(q.C.Guards) == 0 {
+		return true, nil
+	}
+	if here, err := q.G.Has(ctx, e.Trial); err != nil {
+		return false, err
+	} else if !here {
+		q.resetFrom(0) // lost from the cache: made again at the next look
+		return false, nil
+	}
+	for _, g := range q.C.Guards {
+		var at []string
+		for _, p := range g.Paths {
+			if changes, err := q.G.Changes(ctx, e.Trial, []string{p}); err != nil {
+				return false, err
+			} else if changes {
+				at = append(at, p)
+			}
+		}
+		if len(at) == 0 {
+			continue
+		}
+		rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
+		if err != nil {
+			return false, err
+		}
+		if r := latest(rs)[strings.ToLower(g.By)]; r.Approves && r.Commit == e.Head && !r.Stale {
+			continue
+		}
+		q.fail(ctx, 0, "failed", fmt.Sprintf("as it merges it changes %s, and %s hasn't approved it", strings.Join(at, ", "), g.By),
+			fmt.Sprintf("Merged onto %s as that is now, it changes %s. What changes that goes in only with %s's own approval of the pull request's newest commit, and there is none. "+
+				"Its own changes may not show it: %s may have moved a file there that this one changes, or have taken in a commit that this one undoes. "+
+				"So merge %s into the branch, see what it changes there, and push: %s is to approve what is left of it.", q.C.Branch, strings.Join(at, ", "), g.By, q.C.Branch, q.C.Branch, g.By))
+		return false, nil
+	}
+	return true, nil
 }
 
 // whose names those whose requests they are: "ann's request", "ann's and bruce's requests".
