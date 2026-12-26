@@ -212,7 +212,8 @@ that left, with why.
   back meanwhile, and one checked behind others is only then on the branch as it is. A check is spent on one that then leaves; whoever asks for the merge (AAE's boundary) looks before,
   by the same comparison, so that is rare. *Why not left to whoever asks:* they look before the pull request joins, and others go in ahead of it.
   The paths are written here and, for AAE, in its `guardedFiles`. One missing here is still looked at there, when the merge is asked for.
-  The person's own pull request: the forge takes nobody's approval of their own, so it leaves, and is told that another account is to open it. An override (D4) passes this too, and is kept to
+  The person's own pull request: the forge takes nobody's approval of their own, so it leaves, and is told to close it and have another account open it: the two share the commit, and
+  the queue's `success` on it would have the forge merge whichever still has its request. An override (D4) passes this too, and is kept to
   the person by who has the right to set a status there, not by the queue (D3).
 
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)

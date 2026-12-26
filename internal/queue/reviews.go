@@ -102,7 +102,8 @@ func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
 		how := fmt.Sprintf("Its own changes may not show it: %s may have moved a file there that this one changes, or have taken in a commit that this one undoes. "+
 			"So merge %s into the branch, see what it changes there, and push: %s is to approve what is left of it.", q.C.Branch, q.C.Branch, g.By)
 		if strings.EqualFold(p.User, g.By) {
-			how = fmt.Sprintf("It is %s's own, and the forge takes nobody's approval of their own pull request: have another account open one with the same commits, for %s to approve.", g.By, g.By)
+			how = fmt.Sprintf("It is %s's own, and the forge takes nobody's approval of their own pull request. So close this one, then have another account open one with the same commits, for %s to approve: "+
+				"left open, this one may be merged by the forge when the other has passed, since they share the commit.", g.By, g.By)
 		}
 		q.fail(ctx, 0, "failed", fmt.Sprintf("as it merges it changes %s, and %s hasn't approved it", what, g.By),
 			fmt.Sprintf("Merged onto %s as that is now, it changes %s. What changes that goes in only with %s's own approval of the pull request's newest commit, and there is none. %s", q.C.Branch, what, g.By, how))

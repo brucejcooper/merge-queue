@@ -904,7 +904,7 @@ func TestHerOwnIsToldWhatWorks(t *testing.T) {
 	x.approve(p.Number)
 	x.schedule(p.Number)
 	x.left(p.Number, "keys")
-	if c := x.comments(p.Number); !strings.Contains(c, "have another account open one with the same commits, for ann to approve") {
+	if c := x.comments(p.Number); !strings.Contains(c, "close this one, then have another account open one with the same commits, for ann to approve") {
 		t.Fatal(c)
 	}
 }
