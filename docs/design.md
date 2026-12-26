@@ -46,7 +46,7 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    (D9). Both are kept with the queue until the forge has taken them, as step 8's issues are: the comment first, then
    the status, since whoever is told by the status (AAE) reads the comment then. So while the comment is refused, the status
    still says `pending`, and the page says what couldn't be told. Let go when the forge answers that the pull request
-   or its commit is gone (404); the status also when the same commit is in the queue again. (Until 2026-12-27 one failed call lost the
+   or its commit is gone (404); the status also when its commit is in the queue, by the same pull request or another: a status is the commit's, so it would take away that one's pass. (Until 2026-12-27 one failed call lost the
    comment, or the status: AAE's t-4603.) The forge keeps its scheduled
    merge, which no longer counts (D8). No result in `timeout` (90 min; one of `checks_if_changed` may have its own): the check pull request is closed and opened again, so
    the check runs once more; none again: taken out, said.
@@ -78,7 +78,7 @@ read (an approval taken back, someone asking for changes) may be what stops it.
    doesn't require `merge-queue`. The rule as last seen is kept, so one that stays is said once.
    **What is to be told is kept with the queue** (`State.Untold`) as it is noticed, and each look, also one that
    failed, opens the issues still to be opened (and says what steps 5 and 7 have to say), until the forge has taken each. Until then the page and the journal
-   say what couldn't be told. An issue, or a comment, that the forge made and whose reply was lost is made twice. (Until
+   say what couldn't be told. An issue, or a comment, that the forge made and whose reply was lost is made again at the next look, until a reply comes. (Until
    2026-12-27 a protection taken away a second time was not told, since each rule was told once for ever,
    and one failed call lost the notice: AAE's t-4598.) Whom the rule applies to and who may push only the
    repository's administrators can read: the owner's reconcile (the homelab's) keeps those,

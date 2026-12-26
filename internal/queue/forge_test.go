@@ -1130,6 +1130,40 @@ func TestALateFailureDoesntTouchOneThatJoinedAgain(t *testing.T) {
 	}
 }
 
+// Two pull requests can have one commit, and a status is the commit's: that one of them left doesn't
+// take away the pass of the other.
+func TestOneThatLeavesDoesntTakeThePassOfItsCommit(t *testing.T) {
+	x := newFx(t)
+	f := x.pr("f", map[string]string{"f.txt": "f\n"}, true)
+	x.raw("aae-dev", "POST", "/repos/aae-dev/"+x.name+"/branches", map[string]string{"new_branch_name": "g", "old_ref_name": "f"}, nil)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:g", "base": "main", "title": "g"}, &p)
+	g := p.Number
+	x.approve(g)
+	x.schedule(g)
+	if x.pull(f).Head != x.pull(g).Head {
+		t.Fatal("they don't share the commit: this would show nothing")
+	}
+	x.late = map[int64]bool{f: true, g: true}
+	x.until("both are checked", func() bool {
+		a, _ := x.entry(f)
+		b, _ := x.entry(g)
+		return a.Trial != "" && b.Trial != ""
+	})
+	x.late = nil
+	x.until("#f's check has passed at the forge", func() bool {
+		e, _ := x.entry(f)
+		x.ci()
+		st, err := x.as["bruce"].Statuses(context.Background(), x.repo, e.Trial)
+		return err == nil && st[checkCtx].State == "success"
+	})
+	x.state(g, "closed")
+	x.until("#g gone", func() bool { _, ok := x.gone(g); return ok })
+	x.until("#f merged", func() bool { return x.pull(f).Merged })
+}
+
 // What was to be said on a pull request that is gone isn't tried for ever.
 func TestNothingIsKeptForOneThatIsGone(t *testing.T) {
 	x := newFx(t)

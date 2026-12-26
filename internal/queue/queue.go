@@ -528,7 +528,7 @@ func (q *Queue) notice(title, body string) {
 }
 
 // tell says each notice, and keeps those that the forge doesn't take for the next look. One whose
-// reply was lost is said twice: better than never. Those of one pull request are said in their
+// reply was lost is said again: better than never. Those of one pull request are said in their
 // order, so a later one waits for the one before. One whose pull request, or commit, is gone (404) is let go.
 func (q *Queue) tell(ctx context.Context) error {
 	var errs []error
@@ -566,8 +566,9 @@ func (q *Queue) say(ctx context.Context, n *Notice) error {
 		}
 		n.Body = ""
 	}
-	// Back in the queue meanwhile, as it was: its status is its place there, or what lets it merge.
-	if n.Status == nil || slices.ContainsFunc(q.s.Entries, func(e Entry) bool { return e.Number == n.Number && e.Head == n.Head }) {
+	// A status is the commit's, whichever pull request it is said for. While one with this commit is in the
+	// queue, itself again or another, the status is that one's place there, or what lets it merge.
+	if n.Status == nil || slices.ContainsFunc(q.s.Entries, func(e Entry) bool { return e.Head == n.Head }) {
 		return nil
 	}
 	return q.F.SetStatus(ctx, q.C.Repo, n.Head, *n.Status)
