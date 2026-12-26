@@ -22,8 +22,6 @@ type Pull struct {
 	Title       string
 	URL         string
 	Head        string // its newest commit
-	HeadRef     string
-	HeadRepo    string
 	Base        string // the branch it merges into
 	Draft       bool
 	State       string // open, closed
@@ -38,15 +36,6 @@ type Status struct {
 	State       string // pending, success, error, failure, warning
 	Description string
 	TargetURL   string
-	Creator     string
-}
-
-// Said is a comment on a pull request.
-type Said struct {
-	ID   int64
-	User string
-	Body string
-	At   time.Time
 }
 
 // Forgejo talks to one forge with one token.
@@ -170,12 +159,8 @@ type apiPull struct {
 }
 
 func (a apiPull) pull() Pull {
-	p := Pull{Number: a.Number, Title: a.Title, URL: a.HTMLURL, Head: a.Head.SHA, HeadRef: a.Head.Ref, Base: a.Base.Ref,
+	return Pull{Number: a.Number, Title: a.Title, URL: a.HTMLURL, Head: a.Head.SHA, Base: a.Base.Ref,
 		Draft: a.Draft || isWIP(a.Title), State: a.State, Merged: a.Merged, MergeCommit: a.MergeCommitSHA, User: a.User.Login}
-	if a.Head.Repo != nil {
-		p.HeadRepo = a.Head.Repo.FullName
-	}
-	return p
 }
 
 // isWIP: Forgejo's own work-in-progress prefixes, which it won't merge.
@@ -318,9 +303,6 @@ func (f *Forgejo) Statuses(ctx context.Context, repo, sha string) (map[string]St
 			Status      string `json:"status"`
 			Description string `json:"description"`
 			TargetURL   string `json:"target_url"`
-			Creator     *struct {
-				Login string `json:"login"`
-			} `json:"creator"`
 		} `json:"statuses"`
 	}
 	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/commits/%s/status", esc(repo), url.PathEscape(sha)), nil, &c); err != nil {
@@ -328,11 +310,7 @@ func (f *Forgejo) Statuses(ctx context.Context, repo, sha string) (map[string]St
 	}
 	out := map[string]Status{}
 	for _, s := range c.Statuses {
-		st := Status{Context: s.Context, State: s.Status, Description: s.Description, TargetURL: s.TargetURL}
-		if s.Creator != nil {
-			st.Creator = s.Creator.Login
-		}
-		out[s.Context] = st
+		out[s.Context] = Status{Context: s.Context, State: s.Status, Description: s.Description, TargetURL: s.TargetURL}
 	}
 	return out, nil
 }
@@ -416,30 +394,6 @@ func (f *Forgejo) ClosePull(ctx context.Context, repo string, n int64) error {
 // Comment writes on a pull request.
 func (f *Forgejo) Comment(ctx context.Context, repo string, n int64, text string) error {
 	return f.call(ctx, "POST", fmt.Sprintf("/repos/%s/issues/%d/comments", esc(repo), n), map[string]string{"body": text}, nil)
-}
-
-// Comments since a time.
-func (f *Forgejo) Comments(ctx context.Context, repo string, n int64, since time.Time) ([]Said, error) {
-	var cs []struct {
-		ID   int64 `json:"id"`
-		User struct {
-			Login string `json:"login"`
-		} `json:"user"`
-		Body    string    `json:"body"`
-		Created time.Time `json:"created_at"`
-	}
-	q := ""
-	if !since.IsZero() {
-		q = "?since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
-	}
-	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/comments%s", esc(repo), n, q), nil, &cs); err != nil {
-		return nil, err
-	}
-	var out []Said
-	for _, c := range cs {
-		out = append(out, Said{ID: c.ID, User: c.User.Login, Body: c.Body, At: c.Created})
-	}
-	return out, nil
 }
 
 // OpenIssue opens an issue (to tell a person something).

@@ -1,6 +1,6 @@
 // Package gitx makes the queue's trial commits with git: a repository of its own for each
 // queue, where main and the pull requests' heads are fetched, merged with merge-tree (no
-// working tree), and the result pushed to a branch of the queue account's fork.
+// working tree), and the result pushed to a branch of the trials account's fork.
 package gitx
 
 import (
@@ -65,12 +65,20 @@ func (g *Git) Fetch(ctx context.Context, branch string, pulls ...int64) error {
 	return err
 }
 
+// exit is the status that git ended with, or -1 where it didn't end by itself or didn't run.
+func exit(err error) int {
+	var e *exec.ExitError
+	if errors.As(err, &e) {
+		return e.ExitCode()
+	}
+	return -1
+}
+
 // Has: the commit is here. An error is that git couldn't say (it was stopped, its directory can't be
 // read), which is never a no: on a no the queue throws trials away.
 func (g *Git) Has(ctx context.Context, sha string) (bool, error) {
 	_, err := g.run(ctx, nil, "rev-parse", "-q", "--verify", sha+"^{commit}")
-	var no *exec.ExitError
-	if errors.As(err, &no) && no.ExitCode() == 1 && ctx.Err() == nil {
+	if exit(err) == 1 && ctx.Err() == nil {
 		return false, nil
 	}
 	return err == nil, err
@@ -86,7 +94,13 @@ func (g *Git) Tree(ctx context.Context, sha string) (string, error) {
 func (g *Git) Merge(ctx context.Context, on, head, message string) (sha, tree string, conflict bool, err error) {
 	out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--no-messages", on, head)
 	if err != nil {
-		if strings.Contains(err.Error(), "exit status 1") {
+		// 1 is a conflict. Any other failure (a full disk, an object lost from here) says nothing
+		// of the pull request, but for one that shares no history with the branch, which git
+		// refuses with 128: merge-base says which, by its 1.
+		if exit(err) == 1 {
+			return "", "", true, nil
+		}
+		if _, berr := g.run(ctx, nil, "merge-base", on, head); exit(berr) == 1 {
 			return "", "", true, nil
 		}
 		return "", "", false, err
