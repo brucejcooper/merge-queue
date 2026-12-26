@@ -13,14 +13,15 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    merge asked for), it is a draft, its merge is no longer asked for, or its approval is gone.
    Those behind one that leaves were made with it in, so their trials are made again.
 2. **The branch moved by anything but the queue** (a merge past it, an override): everyone's
-   trial is made again on the branch as it is, and Bruce is told, once for each commit, by an
-   issue. A merge of the queue's own is told apart by its tree (below).
+   trial is made again on the branch as it is, and Bruce is told each time, by an
+   issue (step 8 says how it is kept until it is told). A merge of the queue's own is told apart by its tree (below).
 3. **Who joins.** An open pull request into the branch whose merge is asked for, "Merge when
    checks succeed", approved as the forge counts it (by the approvers, on its newest commit), with
    no request for changes that holds it (D10), not a draft, in the order asked. Its merge must have been asked
    for since its newest push, and since it was last closed or pointed at another branch (D8). One that
    failed joins again only when its merge is asked again after it failed, at the same commit or
-   a newer one.
+   a newer one. A queue that would let in what nobody checked or approved (no `checks`, `approvals` under 1), or
+   never anything (fewer `approvers` than `approvals`), is refused at the start.
 4. **Trials.** For each of the first `at_once` (2) without one: the trial of the one ahead (or
    the branch), with this one merged in (`git merge-tree`, then a merge commit whose parents
    are those two, as the forge's own merge makes), pushed to `mq/<branch>/<number>` in the
@@ -65,8 +66,14 @@ read (an approval taken back, someone asking for changes) may be what stops it.
 
 8. **The rule.** Each look reads the branch's protection as a writer may (`GET
    /branches/<branch>`: protected, the checks it requires, the approvals, whether the queue's
-   account may push). A change, or a rule that doesn't require `merge-queue`, is said to
-   `tell` by an issue, once for each. Whom the rule applies to and who may push only the
+   account may push). Each change is said to
+   `tell` by an issue, also one back to a rule told of before, and so is a first look at a rule that
+   doesn't require `merge-queue`. The rule as last seen is kept, so one that stays is said once.
+   **What is to be told is kept with the queue** (`State.Untold`) as it is noticed, and each look, also one that
+   failed, opens the issues still to be opened, until the forge has taken each. Until then the page and the journal
+   say what couldn't be told. An issue that the forge made and whose reply was lost is made twice. (Until
+   2026-12-27 a protection taken away a second time was not told, since each rule was told once for ever,
+   and one failed call lost the notice: AAE's t-4598.) Whom the rule applies to and who may push only the
    repository's administrators can read: the owner's reconcile (the homelab's) keeps those,
    puts them back and says so.
 

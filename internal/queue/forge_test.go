@@ -1044,35 +1044,125 @@ func TestALostReplyToOpeningTheCheckIsTakenUp(t *testing.T) {
 	}
 }
 
-// A change of the branch's protection is said to Bruce, by an issue; the first look at a rule as
-// it should be says nothing.
-func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
+// issues are those open, oldest first, each its title and its text.
+func (x *fx) issues() []string {
+	x.t.Helper()
+	var is []struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/issues?state=open&type=issues&limit=50", nil, &is)
+	var out []string
+	for _, i := range is {
+		out = append(out, i.Title+": "+i.Body)
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// Each change of the branch's protection is said to Bruce, by an issue, also one back to a rule he
+// was told of before; the first look at a rule as it should be says nothing, nor one with no change.
+func TestAChangeOfTheProtectionIsSaidEachTime(t *testing.T) {
 	x := newFx(t)
-	issues := func() []string {
-		var is []struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
+	look := func(what string, want int) {
+		t.Helper()
+		for range 2 {
+			if err := x.q.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if is := x.issues(); len(is) != want {
+				t.Fatalf("%s: %d issues, not %d: %v", what, len(is), want, is)
+			}
 		}
-		x.raw("bruce", "GET", "/repos/"+x.repo+"/issues?state=open&type=issues", nil, &is)
-		var out []string
-		for _, i := range is {
-			out = append(out, i.Title+": "+i.Body)
+	}
+	off := map[string]any{"enable_status_check": false, "status_check_contexts": []string{}}
+	on := map[string]any{"enable_status_check": true, "status_check_contexts": []string{"merge-queue"}}
+	look("as it should be", 0)
+	x.protect(off)
+	look("off", 1)
+	x.protect(on)
+	look("on", 2)
+	x.protect(off)
+	look("off again", 3)
+	x.protect(on)
+	look("on again", 4)
+	for i, is := range x.issues() {
+		if !strings.Contains(is, "protection of main changed") || !strings.Contains(is, "@bruce") || strings.Contains(is, "doesn't require the queue's status") != (i%2 == 0) {
+			t.Errorf("%d: %s", i, is)
 		}
-		return out
 	}
-	x.q.Tick(context.Background())
-	if is := issues(); len(is) != 0 {
-		t.Fatalf("told of a rule as it should be: %v", is)
+}
+
+// mute is a forge that takes no issue.
+type mute struct{ Forge }
+
+func (mute) OpenIssue(ctx context.Context, repo, title, body string) error {
+	return fmt.Errorf("502 bad gateway")
+}
+
+// What the forge didn't take is told once it does, after a restart too: a change of the protection,
+// and a commit the queue didn't let in. That one is told again when the branch comes back to it.
+func TestWhatCouldntBeToldIsToldLater(t *testing.T) {
+	x := newFx(t)
+	ctx := context.Background()
+	push := func(name string) string {
+		t.Helper()
+		x.raw("bruce", "POST", "/repos/"+x.repo+"/contents/"+name, map[string]any{"branch": "main", "message": name, "content": "eA=="}, nil)
+		sha, err := x.as["bruce"].Head(ctx, x.repo, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha
 	}
+	x.protect(map[string]any{"enable_push": true, "apply_to_admins": false})
+	if err := x.q.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	told := x.issues() // the queue's account may push, or not: whatever the first look says of that
+	x.q.F = mute{x.as[account]}
 	x.protect(map[string]any{"enable_status_check": false, "status_check_contexts": []string{}})
-	x.until("told", func() bool { return len(issues()) > 0 })
-	is := issues()
-	if !strings.Contains(is[0], "protection of main changed") || !strings.Contains(is[0], "doesn't require the queue's status") || !strings.Contains(is[0], "@bruce") {
-		t.Fatalf("%v", is)
+	out := push("past.txt")
+	for range 3 {
+		if err := x.q.Tick(ctx); err == nil || !strings.Contains(err.Error(), "can't tell yet") {
+			t.Fatalf("it isn't said that nobody could be told: %v", err)
+		}
 	}
-	x.q.Tick(context.Background())
-	if n := len(issues()); n != 1 {
-		t.Fatalf("told %d times", n)
+	if _, shown := x.q.Snapshot(); !strings.Contains(shown, "can't tell yet") {
+		t.Fatalf("the page doesn't say it: %q", shown)
+	}
+	x.q = x.queue(t.TempDir()) // a new process, to which the forge answers
+	for range 2 {
+		if err := x.q.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := x.issues()[len(told):]
+	if len(is) != 2 || !strings.Contains(is[0], "moved outside the queue, to "+short(out)) || !strings.Contains(is[1], "protection of main changed") {
+		t.Fatalf("told: %v", is)
+	}
+	// The branch goes to another commit and back to that one: both moves are told.
+	push("more.txt")
+	if err := x.q.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.raw("bruce", "DELETE", "/repos/"+x.repo+"/branch_protections/main", nil, nil) // with it, nobody moves main back
+	g := x.q.G.(*gitx.Git)
+	back := *g
+	back.Token, back.Fork = x.tok["bruce"], g.Base
+	if err := back.Push(ctx, out, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.q.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, i := range x.issues() {
+		if strings.Contains(i, "moved outside the queue, to "+short(out)) {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("told %d times of the move to %s, not twice: %v", n, short(out), x.issues())
 	}
 }
 
