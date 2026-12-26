@@ -43,6 +43,7 @@ at one of those paths, files or directories from the top, must pass that check t
 by the same paths (`on.pull_request_target.paths`).
 
 A key the program doesn't know is refused at its start: a misspelt one would be a rule that nobody keeps.
+So is a queue with no `checks`, with `approvals` left out or under 1, or with fewer `approvers` than `approvals`.
 
 A queue's `approval_if_changed` names what only one person lets in (design.md D12), such as
 `[{"by": "bruce", "paths": ["keys", "deploy/hosts.nix"]}]`: one that changes something there, as it merges, needs their own

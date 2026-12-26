@@ -96,9 +96,23 @@ func (c Config) release() time.Duration {
 	return c.Release
 }
 
-// sound: each path of ChecksIf and Guards can match. A pattern (the forge's own `paths` takes them) is a name that no
+// sound: the queue holds something back. With no Checks every trial passes unchecked, and with no Approvals one that
+// nobody approved joins; with fewer Approvers than Approvals nothing ever would.
+// And each path of ChecksIf and Guards can match. A pattern (the forge's own `paths` takes them) is a name that no
 // file has, so its check, or approval, would never be asked for, and nobody would hear of it.
 func (c Config) sound() error {
+	who := map[string]bool{} // as weigh counts them: each once, however written
+	for _, a := range c.Approvers {
+		who[strings.ToLower(a)] = true
+	}
+	switch {
+	case len(c.Checks) == 0:
+		return errors.New("checks: none is named, so everything would go in unchecked")
+	case c.Approvals < 1:
+		return fmt.Errorf("approvals: %d, so what nobody approved would go in: at least 1", c.Approvals)
+	case len(who) < c.Approvals:
+		return fmt.Errorf("approvers: %d named, for %d approvals: nothing could ever go in", len(who), c.Approvals)
+	}
 	match := func(what string, paths []string) error {
 		for _, p := range paths {
 			if p == "" || strings.ContainsAny(p, "*?[!\\") || path.Clean(p) != p || path.IsAbs(p) || p == "." || strings.HasPrefix(p, "..") {
@@ -176,8 +190,15 @@ type State struct {
 	Entries  []Entry              `json:"entries"`
 	Gone     []Gone               `json:"gone"`
 	Failed   map[string]time.Time `json:"failed,omitempty"` // number@head: when it failed; it joins again only when asked again after
-	Told     map[string]bool      `json:"told,omitempty"`   // what Bruce was told of, once each
+	Told     map[string]bool      `json:"told,omitempty"`   // the requests for changes said on their pull requests, once each (sayAgainst)
+	Untold   []Notice             `json:"untold,omitempty"` // what Tell is still to be told of, oldest first
 	Rule     string               `json:"rule,omitempty"`   // the branch's protection, as last seen (forge.Rule.String)
+}
+
+// Notice is an issue to be opened for Tell (REQ-10). It is kept until the forge has taken it (tell).
+type Notice struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 const goneKept = 50
@@ -292,7 +313,8 @@ func (q *Queue) branchOf(n int64) string { return fmt.Sprintf("mq/%s/%d", q.C.Br
 func (q *Queue) Tick(ctx context.Context) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	err := q.tick(ctx)
+	// What is to be told is told also by a look that failed.
+	err := errors.Join(q.tick(ctx), q.tell(ctx))
 	if err != nil {
 		q.errAt = q.now().UTC().Format(time.RFC3339) + ": " + err.Error()
 		q.logf("%v", err)
@@ -400,7 +422,7 @@ func (q *Queue) tick(ctx context.Context) error {
 			main = q.s.Main
 		case tree != q.s.MainTree:
 			if q.s.Main != "" {
-				q.outside(ctx, main)
+				q.outside(main)
 			}
 			q.resetFrom(0)
 		}
@@ -463,8 +485,8 @@ func (q *Queue) tick(ctx context.Context) error {
 // watchRule reads the branch's protection, as far as the queue's account may (a writer sees
 // whether it is protected, which checks it requires and how many approvals; not whom it
 // applies to, nor who may push: the homelab's reconcile, with the owner's rights, keeps those).
-// A change of it is said to Bruce, once for each; so is a rule that doesn't require the
-// queue's status, which lets merges past the queue (REQ-10).
+// Each change of it is said to Bruce, also one back to a rule he was told of before; so is a rule
+// that doesn't require the queue's status, which lets merges past the queue (REQ-10).
 func (q *Queue) watchRule(ctx context.Context) {
 	r, err := q.F.Rule(ctx, q.C.Repo, q.C.Branch)
 	if err != nil {
@@ -488,23 +510,33 @@ func (q *Queue) watchRule(ctx context.Context) {
 	if was != "" {
 		what = fmt.Sprintf("The protection of %s of %s changed, from: %s; to: %s.", q.C.Branch, q.C.Repo, was, now)
 	}
-	key := "rule@" + now
-	if q.s.Told[key] {
-		return
-	}
-	if q.s.Told == nil {
-		q.s.Told = map[string]bool{}
-	}
-	q.s.Told[key] = true
-	who := ""
+	q.notice(fmt.Sprintf("merge-queue: the protection of %s changed", q.C.Branch),
+		what+weak+" If that wasn't meant, see who changed it (the repository's settings) and put it back.")
+}
+
+// notice has Tell told of something. It is kept with the state that what it tells of was read from,
+// so that neither a call the forge doesn't take nor a restart loses it.
+func (q *Queue) notice(title, body string) {
 	if q.C.Tell != "" {
-		who = "@" + q.C.Tell + " "
+		body = "@" + q.C.Tell + " " + body
 	}
-	q.logf("%s%s", what, weak)
-	if err := q.F.OpenIssue(ctx, q.C.Repo, fmt.Sprintf("merge-queue: the protection of %s changed", q.C.Branch),
-		who+what+weak+" If that wasn't meant, see who changed it (the repository's settings) and put it back."); err != nil {
-		q.logf("can't tell of it: %v", err)
+	q.logf("%s", body)
+	q.s.Untold = append(q.s.Untold, Notice{title, body})
+}
+
+// tell opens an issue for each notice, and keeps those that the forge doesn't take for the next
+// look. One whose reply was lost is told twice: better than never.
+func (q *Queue) tell(ctx context.Context) error {
+	var errs []error
+	var left []Notice
+	for _, n := range q.s.Untold {
+		if err := q.F.OpenIssue(ctx, q.C.Repo, n.Title, n.Body); err != nil {
+			errs = append(errs, fmt.Errorf("can't tell yet of %q: %w", n.Title, err))
+			left = append(left, n)
+		}
 	}
+	q.s.Untold = left
+	return errors.Join(errs...)
 }
 
 // stands: why the entry no longer stands as it joined, or "".
@@ -702,26 +734,11 @@ func (q *Queue) merged(ctx context.Context, i int, p forge.Pull) {
 		p.MergeCommit, q.C.Branch, short(e.Trial), map[bool]string{true: "the merged tree is the checked tree", false: "the merged tree differs from the checked one, so those behind it are checked again"}[tree == e.Tree], e.Check))
 }
 
-// outside: the branch is at a commit the queue didn't let in. Said to Bruce, once for each.
-func (q *Queue) outside(ctx context.Context, main string) {
-	key := "outside@" + main
-	if q.s.Told[key] {
-		return
-	}
-	if q.s.Told == nil {
-		q.s.Told = map[string]bool{}
-	}
-	q.s.Told[key] = true
-	q.logf("%s moved to %s, not by the queue", q.C.Branch, short(main))
-	who := ""
-	if q.C.Tell != "" {
-		who = "@" + q.C.Tell + " "
-	}
-	if err := q.F.OpenIssue(ctx, q.C.Repo, fmt.Sprintf("merge-queue: %s moved outside the queue, to %s", q.C.Branch, short(main)),
-		fmt.Sprintf("%s%s of %s is at %s, which the merge queue didn't let in: an override, or a push or merge past the branch's protection. "+
-			"The queue's checks start again on it. If that wasn't meant, see who did it (the branch's history, and its protection).", who, q.C.Branch, q.C.Repo, main)); err != nil {
-		q.logf("can't tell of it: %v", err)
-	}
+// outside: the branch moved to a commit the queue didn't let in. Said to Bruce, each time.
+func (q *Queue) outside(main string) {
+	q.notice(fmt.Sprintf("merge-queue: %s moved outside the queue, to %s", q.C.Branch, short(main)),
+		fmt.Sprintf("%s of %s is at %s, which the merge queue didn't let in: an override, or a push or merge past the branch's protection. "+
+			"The queue's checks start again on it. If that wasn't meant, see who did it (the branch's history, and its protection).", q.C.Branch, q.C.Repo, main))
 }
 
 // trials makes the trial of each of the first AtOnce that has none: the trial of the one
