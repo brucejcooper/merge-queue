@@ -55,9 +55,16 @@ func latest(rs []forge.Review) map[string]forge.Review {
 	return last
 }
 
+// approves: the latest verdict of one that stands is an approval of the head.
+func approves(rs []forge.Review, who, head string) bool {
+	r := latest(rs)[strings.ToLower(who)]
+	return r.Approves && r.Commit == head && !r.Stale
+}
+
 // guarded: the first, passed, may be let go for all that Guards says. What it changes at their paths is read from its
 // trial, which is the merge that is about to be made; one that lacks an approval leaves (docs/design.md, D12).
-func (q *Queue) guarded(ctx context.Context, e Entry) (bool, error) {
+func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
+	e.LetBy = nil
 	if len(q.C.Guards) == 0 {
 		return true, nil
 	}
@@ -83,13 +90,22 @@ func (q *Queue) guarded(ctx context.Context, e Entry) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if r := latest(rs)[strings.ToLower(g.By)]; r.Approves && r.Commit == e.Head && !r.Stale {
+		if approves(rs, g.By, e.Head) {
+			e.LetBy = append(e.LetBy, g.By)
 			continue
 		}
-		q.fail(ctx, 0, "failed", fmt.Sprintf("as it merges it changes %s, and %s hasn't approved it", strings.Join(at, ", "), g.By),
-			fmt.Sprintf("Merged onto %s as that is now, it changes %s. What changes that goes in only with %s's own approval of the pull request's newest commit, and there is none. "+
-				"Its own changes may not show it: %s may have moved a file there that this one changes, or have taken in a commit that this one undoes. "+
-				"So merge %s into the branch, see what it changes there, and push: %s is to approve what is left of it.", q.C.Branch, strings.Join(at, ", "), g.By, q.C.Branch, q.C.Branch, g.By))
+		p, err := q.F.Pull(ctx, q.C.Repo, e.Number)
+		if err != nil {
+			return false, err
+		}
+		what := strings.Join(at, ", ")
+		how := fmt.Sprintf("Its own changes may not show it: %s may have moved a file there that this one changes, or have taken in a commit that this one undoes. "+
+			"So merge %s into the branch, see what it changes there, and push: %s is to approve what is left of it.", q.C.Branch, q.C.Branch, g.By)
+		if strings.EqualFold(p.User, g.By) {
+			how = fmt.Sprintf("It is %s's own, and the forge takes nobody's approval of their own pull request: have another account open one with the same commits, for %s to approve.", g.By, g.By)
+		}
+		q.fail(ctx, 0, "failed", fmt.Sprintf("as it merges it changes %s, and %s hasn't approved it", what, g.By),
+			fmt.Sprintf("Merged onto %s as that is now, it changes %s. What changes that goes in only with %s's own approval of the pull request's newest commit, and there is none. %s", q.C.Branch, what, g.By, how))
 		return false, nil
 	}
 	return true, nil

@@ -152,7 +152,8 @@ type Entry struct {
 	// The forge has, or may have, the queue's success on Head, so could merge it at any time. From
 	// before it is set until another status is taken in its place: longer than Released, which a
 	// move of the branch ends. While it stands, the entry doesn't leave (takeBack).
-	Green bool `json:"green,omitempty"`
+	Green bool     `json:"green,omitempty"`
+	LetBy []string `json:"let_by,omitempty"` // whose own approval it is let go on, for what only they let in (guarded)
 }
 
 // Gone is one that left the queue.
@@ -353,7 +354,7 @@ func (q *Queue) tick(ctx context.Context) error {
 			q.merged(ctx, i, p)
 			i--
 		case stop != "":
-			if q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet when that was asked for.") {
+			if q.fail(ctx, i, "left", stop, "It passed and was let go, but the forge hadn't merged it yet.") {
 				i--
 			}
 		case why != "":
@@ -537,20 +538,25 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 	return "", nil
 }
 
-// stopped: whose request for changes stops one that was let go and that the forge hasn't merged yet, or "".
+// stopped: what stops one that was let go and that the forge hasn't merged yet, or "": a request for changes, or that
+// an approval it needed of one person is taken back, which the forge doesn't look at.
 func (q *Queue) stopped(ctx context.Context, e Entry) (string, error) {
 	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
 	if err != nil {
 		return "", err
 	}
-	_, against := q.C.weigh(rs, e.Head)
-	if len(against) == 0 {
+	why := ""
+	if _, against := q.C.weigh(rs, e.Head); len(against) > 0 {
+		why = holds(against)
+	} else if i := slices.IndexFunc(e.LetBy, func(by string) bool { return !approves(rs, by, e.Head) }); i >= 0 {
+		why = "it changes what only " + e.LetBy[i] + " lets in, and their approval is no longer there"
+	} else {
 		return "", nil
 	}
 	if p, err := q.F.Pull(ctx, q.C.Repo, e.Number); err != nil || p.Merged {
 		return "", err // it merged meanwhile: the next look says so
 	}
-	return holds(against), nil
+	return why, nil
 }
 
 // resetFrom forgets the trials of those from i on: they are made again.
@@ -920,7 +926,7 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 			q.fail(ctx, 0, "failed", why, long)
 		}
 	case e.Passed && e.OnTree == q.s.MainTree:
-		if ok, err := q.guarded(ctx, *e); err != nil {
+		if ok, err := q.guarded(ctx, e); err != nil {
 			q.logf("#%d stays: whether it changes what only one person lets in can't be told: %v", e.Number, err)
 			return
 		} else if !ok {

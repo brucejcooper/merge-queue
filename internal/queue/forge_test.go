@@ -852,6 +852,63 @@ func TestWhatOnlyOneLetsInWaitsForTheirApproval(t *testing.T) {
 	x.until("#g merged", func() bool { return x.pull(g).Merged })
 }
 
+// Nor with hers of an older commit, where the branch's protection lets one stand through a push.
+func TestHerApprovalOfAnOlderCommitDoesntDo(t *testing.T) {
+	x := newFx(t)
+	x.protect(map[string]any{"dismiss_stale_approvals": false})
+	g := x.pr("g", map[string]string{"kept/g.txt": "g\n"}, false)
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.push(g, "g", "kept/h.txt", "h\n")
+	x.approve(g)
+	x.schedule(g)
+	x.left(g, "kept")
+}
+
+// Taken back once it was let go, it stops it: the forge, which knows nothing of whose approval it needs, would merge it.
+func TestHerApprovalTakenBackStopsOneLetGo(t *testing.T) {
+	x := newFx(t)
+	x.protect(map[string]any{"status_check_contexts": []string{"merge-queue", "slow"}}) // so that the forge doesn't merge it at once
+	g := x.pr("g", map[string]string{"kept/g.txt": "g\n"}, false)
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.schedule(g)
+	x.until("#g let go", func() bool { e, _ := x.entry(g); return !e.Released.IsZero() })
+	x.q.Tick(context.Background())
+	if _, in := x.entry(g); !in {
+		t.Fatalf("stopped, and her approval stands: %s", x.comments(g))
+	}
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.User == "ann" {
+			x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", x.repo, g, r.ID), map[string]string{"message": "not after all"}, nil)
+		}
+	}
+	x.until("#g stopped", func() bool { _, in := x.entry(g); return !in })
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/statuses/"+x.pull(g).Head, map[string]string{"context": "slow", "state": "success"}, nil)
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(g).Head)
+	if s := st["merge-queue"]; err != nil || s.State != "failure" || !strings.Contains(s.Description, "only ann lets in") || x.pull(g).Merged {
+		t.Fatalf("%+v %v, merged %v", s, err, x.pull(g).Merged)
+	}
+}
+
+// Her own she can't approve, says the forge: it is told what does work.
+func TestHerOwnIsToldWhatWorks(t *testing.T) {
+	x := newFx(t)
+	x.raw("ann", "POST", "/repos/"+x.repo+"/contents/keys", map[string]string{"branch": "main", "new_branch": "hers", "message": "keys", "content": base64.StdEncoding.EncodeToString([]byte("k\n"))}, nil)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("ann", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "hers", "base": "main", "title": "hers"}, &p)
+	x.approve(p.Number)
+	x.schedule(p.Number)
+	x.left(p.Number, "keys")
+	if c := x.comments(p.Number); !strings.Contains(c, "have another account open one with the same commits, for ann to approve") {
+		t.Fatal(c)
+	}
+}
+
 // One that leaves them alone needs none, though the branch has newer ones than it was made on.
 func TestOneThatLeavesThemAloneGoesIn(t *testing.T) {
 	x := newFx(t)
@@ -1007,7 +1064,7 @@ func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
 	if is := issues(); len(is) != 0 {
 		t.Fatalf("told of a rule as it should be: %v", is)
 	}
-	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", map[string]any{"enable_status_check": false, "status_check_contexts": []string{}}, nil)
+	x.protect(map[string]any{"enable_status_check": false, "status_check_contexts": []string{}})
 	x.until("told", func() bool { return len(issues()) > 0 })
 	is := issues()
 	if !strings.Contains(is[0], "protection of main changed") || !strings.Contains(is[0], "doesn't require the queue's status") || !strings.Contains(is[0], "@bruce") {
@@ -1098,8 +1155,14 @@ func (x *fx) review(who string, n int64, event, commit, body string) {
 // blocks has the branch's protection block on rejected reviews, and the queue told of it or not.
 func (x *fx) blocks(told bool) {
 	x.t.Helper()
-	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", map[string]any{"block_on_rejected_reviews": true}, nil)
+	x.protect(map[string]any{"block_on_rejected_reviews": true})
 	x.q.C.Blocks = told
+}
+
+// protect changes the protection of main.
+func (x *fx) protect(how map[string]any) {
+	x.t.Helper()
+	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", how, nil)
 }
 
 // checksOf are the check pull requests opened of one so far, closed ones too.

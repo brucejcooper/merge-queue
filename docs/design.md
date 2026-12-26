@@ -205,12 +205,15 @@ that left, with why.
   person (`by`) and paths, as D11's. When the first has passed and is about to get its `success`, its trial is held against the trial's first parent, which is the branch
   now: where they differ at one of the paths, `by`'s latest verdict must be an approval of the head. Else it leaves, and is told to merge the branch in, which makes its own
   changes show what it does there.
-  *Why the trial:* it is the merge the forge is about to make (D5, step 7), so nothing is guessed. A pull request's own diff doesn't say it: git puts a change of a file into the
+  The forge knows nothing of that approval, so while one that was let go isn't merged yet, each look holds it against the approval again, as D10 does for a request for changes.
+  *Why the trial:* it is the merge commit the forge is about to make (D5, step 7), so nothing is guessed. (Asked for as a rebase, it isn't: each commit is put on the branch by itself, and one
+  may bring in what a later merge commit of the pull request took out. So whoever asks is to ask for a merge commit, as AAE's boundary does; a person on the forge can ask for the other, where the repository allows it.) A pull request's own diff doesn't say it: git puts a change of a file into the
   place the branch has moved it to, and a branch that holds another's commit and undoes it shows neither. *Why as it is let go, and not as the trial is made:* the approval may be given or taken
   back meanwhile, and one checked behind others is only then on the branch as it is. A check is spent on one that then leaves; whoever asks for the merge (AAE's boundary) looks before,
   by the same comparison, so that is rare. *Why not left to whoever asks:* they look before the pull request joins, and others go in ahead of it.
   The paths are written here and, for AAE, in its `guardedFiles`. One missing here is still looked at there, when the merge is asked for.
-  An override (D4) passes this too: it is the person's own.
+  The person's own pull request: the forge takes nobody's approval of their own, so it leaves, and is told that another account is to open it. An override (D4) passes this too, and is kept to
+  the person by who has the right to set a status there, not by the queue (D3).
 
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 
