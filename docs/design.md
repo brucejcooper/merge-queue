@@ -30,6 +30,9 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
    the repository's check (pr.yml's `concurrency`) ends the one before. A conflict with one ahead that
    hasn't passed doesn't take it out yet (step 5), and nothing is tried behind one so held.
+   A conflict is what git calls one (`merge-tree` ends with 1), or no history in common with the
+   branch. Any other failure of git (a full disk, an object lost from the cache) takes nothing
+   out: the look says it, on the page too, and the next one tries again.
 5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`), and each of
    `checks_if_changed` that its pull request needs (D11), is `success` on its commit. What goes wrong with a trial (its check fails, or in
    step 4 it conflicts) counts against its pull request only when all those ahead of it have
@@ -70,7 +73,8 @@ read (an approval taken back, someone asking for changes) may be what stops it.
    repository's administrators can read: the owner's reconcile (the homelab's) keeps those,
    puts them back and says so.
 
-The others get a `pending` `merge-queue` status that says where they are. The page (`/`, and
+The others get a `pending` `merge-queue` status that says where they are, and one that leaves
+without failing, that it left and why. The page (`/`, and
 `/status.json` for AAE's page) shows each queue in order, what each is doing, and the last 20
 that left, with why.
 

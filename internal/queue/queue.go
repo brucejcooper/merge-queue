@@ -55,7 +55,7 @@ type Git interface {
 type Config struct {
 	Repo      string   `json:"repo"`       // owner/name
 	Branch    string   `json:"branch"`     // the protected branch, main
-	ForkOwner string   `json:"fork_owner"` // the queue account, whose fork holds the trial branches
+	ForkOwner string   `json:"fork_owner"` // the trials account, whose fork holds the trial branches (D7)
 	Checks    []string `json:"checks"`     // the statuses a trial must pass: pr / check (pull_request_target)
 	// Statuses that only a trial whose own pull request changes one of their paths must pass (design.md D11).
 	ChecksIf []CheckIf `json:"checks_if_changed"`
@@ -205,7 +205,7 @@ type Queue struct {
 	errAt   string
 }
 
-// trials is the account the check pull requests are the trials' own.
+// trialsForge is the forge as the account whose own the check pull requests are.
 func (q *Queue) trialsForge() Forge {
 	if q.T != nil {
 		return q.T
@@ -358,6 +358,13 @@ func (q *Queue) tick(ctx context.Context) error {
 				i--
 			}
 		case why != "":
+			// Its status says where it is in the queue, and it is in it no more. One that may
+			// carry success has that taken back first, or stays.
+			if !e.Green && e.Said != "" {
+				if err := q.F.SetStatus(ctx, c.Repo, e.Head, forge.Status{Context: c.Context, State: "pending", Description: "left the merge queue: " + why, TargetURL: c.Page}); err != nil {
+					q.logf("#%d: its status can't be set: %v", e.Number, err)
+				}
+			}
 			if q.takeBack(ctx, i, why) {
 				q.leave(ctx, i, Gone{Result: "left", Why: why})
 				i--

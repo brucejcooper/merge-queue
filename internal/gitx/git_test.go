@@ -87,3 +87,49 @@ func TestChangesIsOfTheTrialsOwn(t *testing.T) {
 		t.Error("a commit that isn't there changes nothing, it says")
 	}
 }
+
+// Only what git calls a conflict, or a pull request with no history in common, is a conflict: a
+// repository that lost an object says nothing of the pull request.
+func TestMergeTellsAConflictFromAFailure(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(text string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "f")
+		git("commit", "-qm", "x")
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "-q", "-b", "main")
+	base := commit("base\n")
+	main := commit("main\n")
+	git("checkout", "-q", "--detach", base)
+	other := commit("other\n")
+	blob := git("rev-parse", other+":f")
+	git("checkout", "-q", "--orphan", "apart")
+	apart := commit("apart\n")
+
+	g := &Git{Dir: dir, Name: "t", Email: "t@t"}
+	ctx := context.Background()
+	for name, head := range map[string]string{"both change a file": other, "no history in common": apart} {
+		if _, _, conflict, err := g.Merge(ctx, main, head, "trial"); !conflict || err != nil {
+			t.Errorf("%s: conflict %v, %v", name, conflict, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, conflict, err := g.Merge(ctx, main, other, "trial"); conflict || err == nil {
+		t.Errorf("a lost object: conflict %v, %v", conflict, err)
+	}
+}

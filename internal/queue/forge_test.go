@@ -348,8 +348,6 @@ func (l tlog) Write(b []byte) (int, error) { l.t.Log(strings.TrimSpace(string(b)
 
 func testLogger(t *testing.T) *log.Logger { return log.New(tlog{t}, "", 0) }
 
-var _ = http.StatusOK
-
 func TestOneMergesByItselfWithTheCheckedTree(t *testing.T) {
 	x := newFx(t)
 	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
@@ -1073,6 +1071,20 @@ func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
 	x.q.Tick(context.Background())
 	if n := len(issues()); n != 1 {
 		t.Fatalf("told %d times", n)
+	}
+}
+
+// One that leaves says so on its status, which else still says that it is being checked.
+func TestOneThatLeavesSaysSoOnItsStatus(t *testing.T) {
+	x := newFx(t)
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.late = map[int64]bool{a: true}
+	x.until("checking", func() bool { e, ok := x.entry(a); return ok && e.Trial != "" })
+	x.raw("aae-merge", "DELETE", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, a), nil, nil)
+	x.until("out", func() bool { _, ok := x.entry(a); return !ok })
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(a).Head)
+	if s := st["merge-queue"]; err != nil || s.State != "pending" || !strings.HasPrefix(s.Description, "left the merge queue: its merge is no longer asked for") {
+		t.Fatalf("%v: %s %q", err, s.State, s.Description)
 	}
 }
 
