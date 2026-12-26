@@ -42,6 +42,12 @@ A queue's `checks_if_changed` names checks that only some pull requests need (de
 at one of those paths, files or directories from the top, must pass that check too, within its `timeout` if it has one (else the queue's). The check's workflow starts
 by the same paths (`on.pull_request_target.paths`).
 
+A key the program doesn't know is refused at its start: a misspelt one would be a rule that nobody keeps.
+
+A queue's `approval_if_changed` names what only one person lets in (design.md D12), such as
+`[{"by": "bruce", "paths": ["keys", "deploy/hosts.nix"]}]`: one that changes something there, as it merges, needs their own
+approval of its newest commit besides the usual ones, or it leaves the queue.
+
 A queue's `block_on_rejected_reviews: true` says that its branch's protection has that set, which the
 queue's account can't read: any request for changes the forge still counts then keeps a pull request
 out, of an older commit too (design.md D10). Leave it out where the protection doesn't block.

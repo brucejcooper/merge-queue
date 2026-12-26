@@ -26,6 +26,10 @@ inside a batch could not be traced to its own merge.
   if its own change is at one of the paths named with it: one that is too long, or needs too rare a machine, for every
   merge. Such a pull request doesn't merge without it, also when that check never starts. The others don't need it.
   Those behind such a one wait for it as for any other ahead of them (REQ-3), and no longer. (AAE's t-4132: the whole secrets machine tried in a VM, 20 minutes on the one machine that can.)
+- **REQ-14 What only one person lets in.** A repository can name paths, and whose approval a change there needs besides the usual one.
+  A pull request that changes one of them as it merges goes in only with that person's own approval of its newest commit, standing until it is merged. What counts is the merge that is made: also when
+  its own changes don't show it, because the branch, or one ahead of it, has moved a file there meanwhile. One that leaves them alone needs nothing more, however often they
+  change on the branch. (AAE's t-4443: 22 of 23 merges that AAE sent back for such a file had never touched it, since it could only guess at the merge.)
 - **REQ-3 Merged by itself, in order.** When the one at the front has passed, that pull
   request is merged, by its own merge commit, and the forge shows it merged. Then the next.
   Never one before those ahead of it, and nothing is ever merged that stands for several.

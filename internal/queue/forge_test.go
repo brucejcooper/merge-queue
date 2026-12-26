@@ -92,6 +92,7 @@ const account = "merge-queue"
 func (x *fx) queue(cache string) *Queue {
 	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx},
 		ChecksIf: []CheckIf{{Check: vaultCtx, Paths: []string{"vault", "lock"}}}, Approvers: []string{"aae-review", "ann"},
+		Guards:    []Guard{{By: "ann", Paths: []string{"keys", "kept"}}},
 		Timeout:   time.Hour, // a test that isn't about it never meets it, however busy the machine
 		Approvals: 1, AtOnce: 2, Context: "merge-queue", Tell: "bruce"}
 	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
@@ -780,6 +781,172 @@ func TestALostCacheIsMadeAgainBeforeItsPathsAreRead(t *testing.T) {
 	x.until("#v merged", func() bool { return x.pull(v).Merged })
 }
 
+// movesIn opens a pull request that moves README.md into kept/, and edits one that changes it where it was.
+func (x *fx) movesIn() int64 {
+	return x.changes("m", []map[string]any{{"operation": "update", "path": "kept/README.md", "from_path": "README.md", "sha": x.readme(), "content": x.text("")}})
+}
+
+func (x *fx) edits() int64 {
+	return x.changes("e", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": x.text("a line more\n")}})
+}
+
+// text is README.md's with more after it, as the forge's API takes it.
+func (x *fx) text(more string) string {
+	x.t.Helper()
+	var f struct {
+		Content string `json:"content"`
+	}
+	x.raw("aae-dev", "GET", "/repos/aae-dev/"+x.name+"/contents/README.md", nil, &f)
+	b, err := base64.StdEncoding.DecodeString(f.Content)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString([]byte(string(b) + more))
+}
+
+func (x *fx) readme() string {
+	x.t.Helper()
+	var f struct {
+		SHA string `json:"sha"`
+	}
+	x.raw("aae-dev", "GET", "/repos/aae-dev/"+x.name+"/contents/README.md", nil, &f)
+	return f.SHA
+}
+
+// changes opens a pull request that does more to files than add them, as pr does.
+func (x *fx) changes(branch string, files []map[string]any) int64 {
+	x.t.Helper()
+	x.raw("aae-dev", "POST", "/repos/aae-dev/"+x.name+"/contents", map[string]any{"branch": "main", "new_branch": branch, "message": branch, "files": files}, nil)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:" + branch, "base": "main", "title": branch}, &p)
+	x.approve(p.Number)
+	return p.Number
+}
+
+// left is that one left the queue for want of ann's approval, and says of which path.
+func (x *fx) left(n int64, path string) {
+	x.t.Helper()
+	x.until(fmt.Sprintf("#%d gone", n), func() bool { _, ok := x.gone(n); return ok })
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(n).Head)
+	if g, _ := x.gone(n); err != nil || g.Result != "failed" || x.pull(n).Merged || st["merge-queue"].State != "failure" ||
+		!strings.Contains(g.Why, "changes "+path+", and ann hasn't") || !strings.Contains(x.comments(n), "it changes "+path+". What changes that goes in only with ann's own approval") {
+		x.t.Fatalf("%+v %+v %v; comments: %s", g, st, err, x.comments(n))
+	}
+}
+
+// What only ann lets in goes in with her approval of that very commit, and with no other's.
+func TestWhatOnlyOneLetsInWaitsForTheirApproval(t *testing.T) {
+	x := newFx(t)
+	g := x.pr("g", map[string]string{"kept/g.txt": "g\n"}, true)
+	x.left(g, "kept")
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.push(g, "g", "keys", "k\n") // which takes that approval back
+	x.approve(g)
+	x.again(g)
+	x.until("#g gone again", func() bool { s, _ := x.q.Snapshot(); return len(s.Gone) == 2 })
+	x.left(g, "keys, kept")
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.again(g)
+	x.until("#g merged", func() bool { return x.pull(g).Merged })
+}
+
+// Nor with hers of an older commit, where the branch's protection lets one stand through a push.
+func TestHerApprovalOfAnOlderCommitDoesntDo(t *testing.T) {
+	x := newFx(t)
+	x.protect(map[string]any{"dismiss_stale_approvals": false})
+	g := x.pr("g", map[string]string{"kept/g.txt": "g\n"}, false)
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.push(g, "g", "kept/h.txt", "h\n")
+	x.approve(g)
+	x.schedule(g)
+	x.left(g, "kept")
+}
+
+// Taken back once it was let go, it stops it: the forge, which knows nothing of whose approval it needs, would merge it.
+func TestHerApprovalTakenBackStopsOneLetGo(t *testing.T) {
+	x := newFx(t)
+	x.protect(map[string]any{"status_check_contexts": []string{"merge-queue", "slow"}}) // so that the forge doesn't merge it at once
+	g := x.pr("g", map[string]string{"kept/g.txt": "g\n"}, false)
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.schedule(g)
+	x.until("#g let go", func() bool { e, _ := x.entry(g); return !e.Released.IsZero() })
+	x.q.Tick(context.Background())
+	if _, in := x.entry(g); !in {
+		t.Fatalf("stopped, and her approval stands: %s", x.comments(g))
+	}
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.User == "ann" {
+			x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", x.repo, g, r.ID), map[string]string{"message": "not after all"}, nil)
+		}
+	}
+	x.until("#g stopped", func() bool { _, in := x.entry(g); return !in })
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/statuses/"+x.pull(g).Head, map[string]string{"context": "slow", "state": "success"}, nil)
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(g).Head)
+	if s := st["merge-queue"]; err != nil || s.State != "failure" || !strings.Contains(s.Description, "only ann lets in") || x.pull(g).Merged {
+		t.Fatalf("%+v %v, merged %v", s, err, x.pull(g).Merged)
+	}
+}
+
+// Her own she can't approve, says the forge: it is told what does work.
+func TestHerOwnIsToldWhatWorks(t *testing.T) {
+	x := newFx(t)
+	x.raw("ann", "POST", "/repos/"+x.repo+"/contents/keys", map[string]string{"branch": "main", "new_branch": "hers", "message": "keys", "content": base64.StdEncoding.EncodeToString([]byte("k\n"))}, nil)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("ann", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "hers", "base": "main", "title": "hers"}, &p)
+	x.approve(p.Number)
+	x.schedule(p.Number)
+	x.left(p.Number, "keys")
+	if c := x.comments(p.Number); !strings.Contains(c, "close this one, then have another account open one with the same commits, for ann to approve") {
+		t.Fatal(c)
+	}
+}
+
+// One that leaves them alone needs none, though the branch has newer ones than it was made on.
+func TestOneThatLeavesThemAloneGoesIn(t *testing.T) {
+	x := newFx(t)
+	x.moveMain(map[string]string{"kept/new.txt": "new\n", "keys": "k\n"})
+	b := x.pr("b", map[string]string{"kept.txt": "b\n"}, true)
+	x.until("#b merged", func() bool { return x.pull(b).Merged })
+}
+
+// One ahead, which ann approved, moves a file into the folder; one behind it, looked at before that, changes the file
+// where it was. git puts that into the moved one, so it is ann's too: said once it is made on the other, not before.
+func TestAFileMovedInAheadOfItsChange(t *testing.T) {
+	x := newFx(t)
+	m, e := x.movesIn(), x.edits()
+	x.review("ann", m, "APPROVED", "", "yes")
+	x.schedule(m)
+	x.schedule(e)
+	x.until("#m merged", func() bool { return x.pull(m).Merged })
+	x.left(e, "kept")
+}
+
+// Its trial lost with git's cache once it had passed, it is made again rather than let go unread.
+func TestALostTrialIsntLetGoUnread(t *testing.T) {
+	x := newFx(t)
+	x.q.C.ChecksIf = nil
+	a := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.late = map[int64]bool{a: true}
+	b := x.pr("b", map[string]string{"kept/b.txt": "b\n"}, true)
+	x.until("#b passed behind #a", func() bool { e, _ := x.entry(b); return e.Passed })
+	x.q = x.queue(t.TempDir())
+	x.q.C.ChecksIf = nil
+	said := x.logged()
+	x.late = nil
+	x.left(b, "kept")
+	if !x.pull(a).Merged || strings.Contains(said.String(), "can't be told") {
+		t.Fatalf("#a merged %v; %s", x.pull(a).Merged, said)
+	}
+}
+
 // stopping ends the look it is in as the forge is asked who joins: a deploy's SIGTERM, or a look out of time.
 type stopping struct {
 	Forge
@@ -897,7 +1064,7 @@ func TestAChangeOfTheProtectionIsSaid(t *testing.T) {
 	if is := issues(); len(is) != 0 {
 		t.Fatalf("told of a rule as it should be: %v", is)
 	}
-	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", map[string]any{"enable_status_check": false, "status_check_contexts": []string{}}, nil)
+	x.protect(map[string]any{"enable_status_check": false, "status_check_contexts": []string{}})
 	x.until("told", func() bool { return len(issues()) > 0 })
 	is := issues()
 	if !strings.Contains(is[0], "protection of main changed") || !strings.Contains(is[0], "doesn't require the queue's status") || !strings.Contains(is[0], "@bruce") {
@@ -988,8 +1155,14 @@ func (x *fx) review(who string, n int64, event, commit, body string) {
 // blocks has the branch's protection block on rejected reviews, and the queue told of it or not.
 func (x *fx) blocks(told bool) {
 	x.t.Helper()
-	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", map[string]any{"block_on_rejected_reviews": true}, nil)
+	x.protect(map[string]any{"block_on_rejected_reviews": true})
 	x.q.C.Blocks = told
+}
+
+// protect changes the protection of main.
+func (x *fx) protect(how map[string]any) {
+	x.t.Helper()
+	x.raw("bruce", "PATCH", "/repos/"+x.repo+"/branch_protections/main", how, nil)
 }
 
 // checksOf are the check pull requests opened of one so far, closed ones too.

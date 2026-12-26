@@ -43,7 +43,8 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    merge, which no longer counts (D8). No result in `timeout` (90 min; one of `checks_if_changed` may have its own): the check pull request is closed and opened again, so
    the check runs once more; none again: taken out, said.
 6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
-   `merge-queue`: `success` on its own head, saying what it passed as and where. The forge's
+   `merge-queue`: `success` on its own head, saying what it passed as and where; but one whose trial changes what only one
+   person lets in, without their approval, is taken out instead (D12). The forge's
    own scheduled merge then merges it, as whoever asked, by its own merge commit. Not merged in
    15 min: taken out, said, with whose request for changes the forge still counts, if one is.
    **None leaves with that `success`:** the forge keeps a request to merge through a closing, a
@@ -199,6 +200,21 @@ that left, with why.
   check is said); **one missing here lets it in**, so the queue's list is the one that counts. The workflow also starts for a trial
   with such a change ahead of it (the forge compares with the branch): the queue doesn't wait for that one, and the
   workflow does well to end at once when `HEAD^1..HEAD` changes none of them.
+
+- **D12 What only one person lets in is read from the trial, as it is let go** (2026-12-26, AAE's t-4443). Each of `approval_if_changed` is a
+  person (`by`) and paths, as D11's. When the first has passed and is about to get its `success`, its trial is held against the trial's first parent, which is the branch
+  now: where they differ at one of the paths, `by`'s latest verdict must be an approval of the head. Else it leaves, and is told to merge the branch in, which makes its own
+  changes show what it does there.
+  The forge knows nothing of that approval, so while one that was let go isn't merged yet, each look holds it against the approval again, as D10 does for a request for changes.
+  *Why the trial:* it is the merge commit the forge is about to make (D5, step 7), so nothing is guessed. (Asked for as a rebase, it isn't: each commit is put on the branch by itself, and one
+  may bring in what a later merge commit of the pull request took out. So whoever asks is to ask for a merge commit, as AAE's boundary does; a person on the forge can ask for the other, where the repository allows it.) A pull request's own diff doesn't say it: git puts a change of a file into the
+  place the branch has moved it to, and a branch that holds another's commit and undoes it shows neither. *Why as it is let go, and not as the trial is made:* the approval may be given or taken
+  back meanwhile, and one checked behind others is only then on the branch as it is. A check is spent on one that then leaves; whoever asks for the merge (AAE's boundary) looks before,
+  by the same comparison, so that is rare. *Why not left to whoever asks:* they look before the pull request joins, and others go in ahead of it.
+  The paths are written here and, for AAE, in its `guardedFiles`. One missing here is still looked at there, when the merge is asked for.
+  The person's own pull request: the forge takes nobody's approval of their own, so it leaves, and is told to close it and have another account open it: the two share the commit, and
+  the queue's `success` on it would have the forge merge whichever still has its request. An override (D4) passes this too, and is kept to
+  the person by who has the right to set a status there, not by the queue (D3).
 
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 

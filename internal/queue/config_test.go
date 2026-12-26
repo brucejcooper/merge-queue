@@ -31,4 +31,12 @@ func TestAPathThatMatchesNothingIsRefused(t *testing.T) {
 	if err := of("deploy/bastion", "deploy/flake.lock", ".forgejo/x").Load(); err != nil {
 		t.Error(err)
 	}
+	for _, c := range []struct {
+		g  Guard
+		ok bool
+	}{{Guard{"ann", []string{"deploy/keys", "prompts"}}, true}, {Guard{"ann", []string{"prompts/"}}, false}, {Guard{"ann", nil}, false}, {Guard{"", []string{"prompts"}}, false}} {
+		if err := (&Queue{C: Config{Guards: []Guard{c.g}}, File: t.TempDir() + "/none"}).Load(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c.g, err)
+		}
+	}
 }

@@ -44,17 +44,25 @@ type config struct {
 	Queues          []queue.Config `json:"queues"`
 }
 
+// read is the configuration. A key it doesn't know is refused: what a misspelt one was to hold would go in, and nobody would hear of it.
+func read(path string) (c config, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return c, err
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	d.DisallowUnknownFields()
+	return c, d.Decode(&c)
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "override" {
 		os.Exit(override(os.Args[2:]))
 	}
 	path := flag.String("config", "/etc/merge-queue/config.json", "the configuration")
 	flag.Parse()
-	var c config
-	b, err := os.ReadFile(*path)
-	if err == nil {
-		err = json.Unmarshal(b, &c)
-	}
+	c, err := read(*path)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
