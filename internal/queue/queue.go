@@ -191,14 +191,18 @@ type State struct {
 	Gone     []Gone               `json:"gone"`
 	Failed   map[string]time.Time `json:"failed,omitempty"` // number@head: when it failed; it joins again only when asked again after
 	Told     map[string]bool      `json:"told,omitempty"`   // the requests for changes said on their pull requests, once each (sayAgainst)
-	Untold   []Notice             `json:"untold,omitempty"` // what Tell is still to be told of, oldest first
+	Untold   []Notice             `json:"untold,omitempty"` // what is still to be said on the forge, oldest first
 	Rule     string               `json:"rule,omitempty"`   // the branch's protection, as last seen (forge.Rule.String)
 }
 
-// Notice is an issue to be opened for Tell (REQ-10). It is kept until the forge has taken it (tell).
+// Notice is what is to be said on the forge: an issue to be opened for Tell (REQ-10) or, with a Number,
+// a comment on that pull request, then a status on its head (REQ-4). It is kept until the forge has taken it (tell).
 type Notice struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	Title  string        `json:"title"` // of a pull request's: what it says, for the journal and the page
+	Body   string        `json:"body"`  // of a pull request's: empty once the comment is there
+	Number int64         `json:"number,omitempty"`
+	Head   string        `json:"head,omitempty"`
+	Status *forge.Status `json:"status,omitempty"`
 }
 
 const goneKept = 50
@@ -383,9 +387,8 @@ func (q *Queue) tick(ctx context.Context) error {
 			// Its status says where it is in the queue, and it is in it no more. One that may
 			// carry success has that taken back first, or stays.
 			if !e.Green && e.Said != "" {
-				if err := q.F.SetStatus(ctx, c.Repo, e.Head, forge.Status{Context: c.Context, State: "pending", Description: "left the merge queue: " + why, TargetURL: c.Page}); err != nil {
-					q.logf("#%d: its status can't be set: %v", e.Number, err)
-				}
+				q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("that #%d left the queue", e.Number), Number: e.Number, Head: e.Head,
+					Status: &forge.Status{Context: c.Context, State: "pending", Description: "left the merge queue: " + why, TargetURL: c.Page}})
 			}
 			if q.takeBack(ctx, i, why) {
 				q.leave(ctx, i, Gone{Result: "left", Why: why})
@@ -521,22 +524,54 @@ func (q *Queue) notice(title, body string) {
 		body = "@" + q.C.Tell + " " + body
 	}
 	q.logf("%s", body)
-	q.s.Untold = append(q.s.Untold, Notice{title, body})
+	q.s.Untold = append(q.s.Untold, Notice{Title: title, Body: body})
 }
 
-// tell opens an issue for each notice, and keeps those that the forge doesn't take for the next
-// look. One whose reply was lost is told twice: better than never.
+// tell says each notice, and keeps those that the forge doesn't take for the next look. One whose
+// reply was lost is said again: better than never. Those of one pull request are said in their
+// order, so a later one waits for the one before. One whose pull request, or commit, is gone (404) is let go.
 func (q *Queue) tell(ctx context.Context) error {
 	var errs []error
 	var left []Notice
+	waits := map[int64]bool{}
 	for _, n := range q.s.Untold {
-		if err := q.F.OpenIssue(ctx, q.C.Repo, n.Title, n.Body); err != nil {
+		if waits[n.Number] {
+			left = append(left, n)
+			continue
+		}
+		err := q.say(ctx, &n)
+		switch {
+		case err == nil:
+		case n.Number != 0 && forge.Code(err) == http.StatusNotFound:
+			q.logf("%s can't be said, it is gone from the forge: %v", n.Title, err)
+		default:
 			errs = append(errs, fmt.Errorf("can't tell yet of %q: %w", n.Title, err))
 			left = append(left, n)
+			waits[n.Number] = n.Number != 0
 		}
 	}
 	q.s.Untold = left
 	return errors.Join(errs...)
+}
+
+// say says one notice, or what is left of it. The comment goes before the status: whoever is told by
+// the status finds the comment that says why.
+func (q *Queue) say(ctx context.Context, n *Notice) error {
+	if n.Number == 0 {
+		return q.F.OpenIssue(ctx, q.C.Repo, n.Title, n.Body)
+	}
+	if n.Body != "" {
+		if err := q.F.Comment(ctx, q.C.Repo, n.Number, n.Body); err != nil {
+			return err
+		}
+		n.Body = ""
+	}
+	// A status is the commit's, whichever pull request it is said for. While one with this commit is in the
+	// queue, itself again or another, the status is that one's place there, or what lets it merge.
+	if n.Status == nil || slices.ContainsFunc(q.s.Entries, func(e Entry) bool { return e.Head == n.Head }) {
+		return nil
+	}
+	return q.F.SetStatus(ctx, q.C.Repo, n.Head, *n.Status)
 }
 
 // stands: why the entry no longer stands as it joined, or "".
@@ -673,22 +708,17 @@ func (q *Queue) takeBack(ctx context.Context, i int, why string) bool {
 	return true
 }
 
-// fail takes one out that failed its check or doesn't merge, and says so on it. It answers whether
+// fail takes one out that failed its check or doesn't merge, and has it said on it (tell). It answers whether
 // it is out: not while the status that lets it merge can't be taken back.
 func (q *Queue) fail(ctx context.Context, i int, result, short, long string) bool {
 	if !q.takeBack(ctx, i, short) {
 		return false
 	}
 	e := q.s.Entries[i]
-	// The comment before the status: whoever is told by the status finds the comment that says why.
 	text := fmt.Sprintf("**Left the merge queue: %s.**\n\n%s\n\nIt joins again, at the end, when its merge is asked for again: after a mend, once the new commit is approved. "+
 		"The forge still shows the old request, which no longer counts: cancel it there, then ask again (\"Merge when checks succeed\"). AAE's merge_pull_request does both.", short, long)
-	if err := q.F.Comment(ctx, q.C.Repo, e.Number, text); err != nil {
-		q.logf("#%d: can't comment: %v", e.Number, err)
-	}
-	if err := q.F.SetStatus(ctx, q.C.Repo, e.Head, forge.Status{Context: q.C.Context, State: "failure", Description: short, TargetURL: q.checkURL(e)}); err != nil {
-		q.logf("#%d: its status can't be set: %v", e.Number, err)
-	}
+	q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("why #%d left the queue", e.Number), Body: text, Number: e.Number, Head: e.Head,
+		Status: &forge.Status{Context: q.C.Context, State: "failure", Description: short, TargetURL: q.checkURL(e)}})
 	if q.s.Failed == nil {
 		q.s.Failed = map[string]time.Time{}
 	}
@@ -730,8 +760,8 @@ func (q *Queue) merged(ctx context.Context, i int, p forge.Pull) {
 		q.logf("#%d merged as %s, whose tree %s is not the checked %s: those behind are checked again", e.Number, short(p.MergeCommit), short(tree), short(e.Tree))
 		q.resetFrom(0)
 	}
-	q.F.Comment(ctx, q.C.Repo, e.Number, fmt.Sprintf("Merged by the merge queue as %s, after it passed as it merges: %s at %s with those ahead of it (%s), checked in #%d.",
-		p.MergeCommit, q.C.Branch, short(e.Trial), map[bool]string{true: "the merged tree is the checked tree", false: "the merged tree differs from the checked one, so those behind it are checked again"}[tree == e.Tree], e.Check))
+	q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("that #%d merged", e.Number), Number: e.Number, Body: fmt.Sprintf("Merged by the merge queue as %s, after it passed as it merges: %s at %s with those ahead of it (%s), checked in #%d.",
+		p.MergeCommit, q.C.Branch, short(e.Trial), map[bool]string{true: "the merged tree is the checked tree", false: "the merged tree differs from the checked one, so those behind it are checked again"}[tree == e.Tree], e.Check)})
 }
 
 // outside: the branch moved to a commit the queue didn't let in. Said to Bruce, each time.

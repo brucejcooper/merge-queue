@@ -1042,6 +1042,145 @@ func TestALostReplyToOpeningTheCheckIsTakenUp(t *testing.T) {
 	}
 }
 
+// refusing is a forge that takes no comment (code comment) or failure status (code status), where one is set.
+type refusing struct {
+	Forge
+	comment, status int
+	tried           int // how many comments were asked for
+}
+
+func (f *refusing) Comment(ctx context.Context, repo string, n int64, text string) error {
+	f.tried++
+	if f.comment != 0 {
+		return &forge.Error{Method: "POST", Path: "comments", Code: f.comment}
+	}
+	return f.Forge.Comment(ctx, repo, n, text)
+}
+
+func (f *refusing) SetStatus(ctx context.Context, repo, sha string, s forge.Status) error {
+	if f.status != 0 && s.State == "failure" {
+		return &forge.Error{Method: "POST", Path: "statuses", Code: f.status}
+	}
+	return f.Forge.SetStatus(ctx, repo, sha, s)
+}
+
+func (x *fx) queueStatus(n int64) string {
+	x.t.Helper()
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(n).Head)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return st["merge-queue"].State
+}
+
+// Why one left is said on it once the forge takes it, after a restart too, and once: the comment, and
+// only then the status, by which others are told to read it.
+func TestWhyOneLeftIsSaidOnceTheForgeTakesIt(t *testing.T) {
+	x := newFx(t)
+	ctx := context.Background()
+	f := &refusing{Forge: x.as[account], comment: http.StatusBadGateway}
+	x.q.F = f
+	n := x.pr("f", map[string]string{"FAIL": "x\n"}, true)
+	x.until("#f gone", func() bool { _, ok := x.gone(n); return ok })
+	if _, shown := x.q.Snapshot(); !strings.Contains(shown, "can't tell yet") {
+		t.Fatalf("the page doesn't say it: %q", shown)
+	}
+	if st := x.queueStatus(n); st != "pending" {
+		t.Fatalf("status %q before the comment that says why", st)
+	}
+	x.q = x.queue(t.TempDir()) // a new process
+	f.comment, f.status = 0, http.StatusBadGateway
+	x.q.F = f
+	for range 2 {
+		if err := x.q.Tick(ctx); err == nil {
+			t.Fatal("it isn't said that the status wasn't taken")
+		}
+	}
+	f.status = 0
+	for range 2 {
+		if err := x.q.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := x.comments(n); strings.Count(c, "Left the merge queue: its check failed") != 1 || !strings.Contains(c, "What the log says") && !strings.Contains(c, "log couldn't be read") {
+		t.Fatalf("comments: %s", c)
+	}
+	if st := x.queueStatus(n); st != "failure" {
+		t.Fatalf("status %q", st)
+	}
+}
+
+// One that is in the queue again, at the same commit, before its status was taken keeps the status of its place.
+func TestALateFailureDoesntTouchOneThatJoinedAgain(t *testing.T) {
+	x := newFx(t)
+	f := &refusing{Forge: x.as[account], status: http.StatusBadGateway}
+	x.q.F = f
+	n := x.pr("f", map[string]string{"FAIL": "x\n"}, true)
+	x.until("#f gone", func() bool { _, ok := x.gone(n); return ok })
+	f.status = 0
+	x.again(n)
+	if err := x.q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, in := x.entry(n); !in || x.queueStatus(n) != "pending" {
+		t.Fatalf("in the queue: %v, status %q", in, x.queueStatus(n))
+	}
+	if s, _ := x.q.Snapshot(); len(s.Untold) != 0 {
+		t.Fatalf("still kept: %+v", s.Untold)
+	}
+}
+
+// Two pull requests can have one commit, and a status is the commit's: that one of them left doesn't
+// take away the pass of the other.
+func TestOneThatLeavesDoesntTakeThePassOfItsCommit(t *testing.T) {
+	x := newFx(t)
+	f := x.pr("f", map[string]string{"f.txt": "f\n"}, true)
+	x.raw("aae-dev", "POST", "/repos/aae-dev/"+x.name+"/branches", map[string]string{"new_branch_name": "g", "old_ref_name": "f"}, nil)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:g", "base": "main", "title": "g"}, &p)
+	g := p.Number
+	x.approve(g)
+	x.schedule(g)
+	if x.pull(f).Head != x.pull(g).Head {
+		t.Fatal("they don't share the commit: this would show nothing")
+	}
+	x.late = map[int64]bool{f: true, g: true}
+	x.until("both are checked", func() bool {
+		a, _ := x.entry(f)
+		b, _ := x.entry(g)
+		return a.Trial != "" && b.Trial != ""
+	})
+	x.late = nil
+	x.until("#f's check has passed at the forge", func() bool {
+		e, _ := x.entry(f)
+		x.ci()
+		st, err := x.as["bruce"].Statuses(context.Background(), x.repo, e.Trial)
+		return err == nil && st[checkCtx].State == "success"
+	})
+	x.state(g, "closed")
+	x.until("#g gone", func() bool { _, ok := x.gone(g); return ok })
+	x.until("#f merged", func() bool { return x.pull(f).Merged })
+}
+
+// What was to be said on a pull request that is gone isn't tried for ever.
+func TestNothingIsKeptForOneThatIsGone(t *testing.T) {
+	x := newFx(t)
+	f := &refusing{Forge: x.as[account], comment: http.StatusNotFound}
+	x.q.F = f
+	n := x.pr("f", map[string]string{"FAIL": "x\n"}, true)
+	x.until("#f gone", func() bool { _, ok := x.gone(n); return ok })
+	for range 2 {
+		if err := x.q.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, _ := x.q.Snapshot(); f.tried != 1 || len(s.Untold) != 0 {
+		t.Fatalf("tried %d times, kept %+v", f.tried, s.Untold)
+	}
+}
+
 // issues are those open, oldest first, each its title and its text.
 func (x *fx) issues() []string {
 	x.t.Helper()
