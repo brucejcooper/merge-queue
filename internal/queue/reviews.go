@@ -33,7 +33,7 @@ func (c Config) weigh(rs []forge.Review, head string) (approved bool, against []
 	for _, r := range last {
 		switch {
 		case r.Approves:
-			if counts(r) && r.Commit == head && !r.Stale {
+			if counts(r) && stillOf(r, head) {
 				got++
 			}
 		case counts(r) && (r.Commit == head || !seen(r)), c.Blocks && r.Official:
@@ -58,7 +58,13 @@ func latest(rs []forge.Review) map[string]forge.Review {
 // approves: the latest verdict of one that stands is an approval of the head.
 func approves(rs []forge.Review, who, head string) bool {
 	r := latest(rs)[strings.ToLower(who)]
-	return r.Approves && r.Commit == head && !r.Stale
+	return r.Approves && stillOf(r, head)
+}
+
+// stillOf: an approval is of the head, and the forge counts it still. Asking its giver for their review again takes it
+// back there: nothing but that it no longer counts tells of it, and with it gone the forge doesn't merge.
+func stillOf(r forge.Review, head string) bool {
+	return r.Commit == head && !r.Stale && r.Official
 }
 
 // asShown: the merge of the first does what the pull request's diff showed whoever approved it (docs/design.md, D13). It does where
