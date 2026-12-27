@@ -30,6 +30,9 @@ inside a batch could not be traced to its own merge.
   A pull request that changes one of them as it merges goes in only with that person's own approval of its newest commit, standing until it is merged. What counts is the merge that is made: also when
   its own changes don't show it, because the branch, or one ahead of it, has moved a file there meanwhile. One that leaves them alone needs nothing more, however often they
   change on the branch. (AAE's t-4443: 22 of 23 merges that AAE sent back for such a file had never touched it, since it could only guess at the merge.)
+- **REQ-15 What merges is what was shown.** A pull request goes in only where its merge does what its diff showed those who approved it, and only where
+  the forge's record says which diff that was. One whose branch holds an older state of a change that went in meanwhile, with nothing of that in its diff, would undo the other with no
+  conflict and its approval standing: it leaves, and is told to merge the branch in, so that its diff says it. (AAE's t-4757.)
 - **REQ-3 Merged by itself, in order.** When the one at the front has passed, that pull
   request is merged, by its own merge commit, and the forge shows it merged. Then the next.
   Never one before those ahead of it, and nothing is ever merged that stands for several.

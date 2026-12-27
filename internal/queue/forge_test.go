@@ -17,6 +17,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -93,7 +94,8 @@ func (x *fx) queue(cache string) *Queue {
 	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx},
 		ChecksIf: []CheckIf{{Check: vaultCtx, Paths: []string{"vault", "lock"}}}, Approvers: []string{"aae-review", "ann"},
 		Guards:    []Guard{{By: "ann", Paths: []string{"keys", "kept"}}},
-		Timeout:   time.Hour, // a test that isn't about it never meets it, however busy the machine
+		Margin:    -time.Nanosecond, // a test branches in the very second of the commit that it starts from
+		Timeout:   time.Hour,        // a test that isn't about it never meets it, however busy the machine
 		Approvals: 1, AtOnce: 2, Context: "merge-queue", Tell: "bruce"}
 	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
 		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
@@ -942,6 +944,369 @@ func TestALostTrialIsntLetGoUnread(t *testing.T) {
 	x.left(b, "kept")
 	if !x.pull(a).Merged || strings.Contains(said.String(), "can't be told") {
 		t.Fatalf("#a merged %v; %s", x.pull(a).Merged, said)
+	}
+}
+
+// tree is a clone to make by git what no call of the forge's makes, as aae-dev, dated at.
+type tree struct {
+	x   *fx
+	dir string
+	at  time.Time
+}
+
+func (x *fx) tree() *tree {
+	g := &tree{x: x, dir: x.t.TempDir()}
+	g.git("clone", "-q", x.url+"/"+x.repo+".git", ".")
+	return g
+}
+
+func (g *tree) git(args ...string) string { g.x.t.Helper(); return g.gitAs("aae-dev", args...) }
+
+func (g *tree) gitAs(who string, args ...string) string {
+	g.x.t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "http.extraHeader=Authorization: token " + g.x.tok[who]}, args...)...)
+	cmd.Dir = g.dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	if !g.at.IsZero() {
+		cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE="+g.at.Format(time.RFC3339), "GIT_COMMITTER_DATE="+g.at.Format(time.RFC3339))
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		g.x.t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// write commits a file on the branch that is checked out.
+func (g *tree) write(name, content string) {
+	g.x.t.Helper()
+	if err := os.WriteFile(g.dir+"/"+name, []byte(content), 0o600); err != nil {
+		g.x.t.Fatal(err)
+	}
+	g.git("add", name)
+	g.git("commit", "-qm", name)
+}
+
+// propose pushes the branch that is checked out to aae-dev's fork, and opens its pull request, approved.
+func (g *tree) propose(branch string) int64 {
+	x := g.x
+	x.t.Helper()
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/"+branch)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:" + branch, "base": "main", "title": branch}, &p)
+	x.pushed(p.Number)
+	x.approve(p.Number)
+	return p.Number
+}
+
+// shows are the files in a pull request's diff.
+func (x *fx) shows(n int64) (names []string) {
+	x.t.Helper()
+	var fs []struct {
+		Name string `json:"filename"`
+	}
+	x.raw("aae-review", "GET", fmt.Sprintf("/repos/%s/pulls/%d/files", x.repo, n), nil, &fs)
+	for _, f := range fs {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// key is what main has in the file that the change ahead sets.
+func (x *fx) key() string {
+	x.t.Helper()
+	var f struct {
+		Content string `json:"content"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/contents/README.md?ref=main", nil, &f)
+	b, err := base64.StdEncoding.DecodeString(f.Content)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// sentBack: it left, and main has kept the newer key.
+func (x *fx) sentBack(n int64) {
+	x.t.Helper()
+	x.sent(n)
+	if x.key() != "NEW\n" {
+		x.t.Fatalf("main has %q", x.key())
+	}
+}
+
+// sent: it left, as its merge may not be what was shown, and is told what to do.
+func (x *fx) sent(n int64) {
+	x.t.Helper()
+	x.until(fmt.Sprintf("#%d gone", n), func() bool { _, ok := x.gone(n); return ok })
+	if g, _ := x.gone(n); g.Result != "failed" || !strings.Contains(g.Why, "may not be what was shown") || x.pull(n).Merged || x.queueStatus(n) != "failure" ||
+		!strings.Contains(x.comments(n), "erge main into the branch") || !strings.Contains(x.comments(n), "see in the diff against main") {
+		x.t.Fatalf("%+v; comments: %s", g, x.comments(n))
+	}
+}
+
+// One took in the change ahead of it and kept nothing of that, which its diff can't show while that change isn't in the
+// branch. Git would merge it from that change, and so undo it. An honest one beside it goes in, and so does this one
+// once it has taken the branch in, and its diff says what it does (design.md D13).
+func TestWhatUndoesTheOneAheadUnseenIsSentBack(t *testing.T) {
+	x := newFx(t)
+	g := x.tree()
+	g.git("checkout", "-qb", "ahead")
+	g.write("README.md", "NEW\n")
+	ahead := g.propose("ahead")
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("mine", "m\n")
+	g.git("merge", "-q", "-s", "ours", "-m", "nothing of it is kept", "ahead")
+	undoes := g.propose("undoes")
+	g.git("checkout", "-qb", "honest", "origin/main")
+	g.write("other", "o\n")
+	honest := g.propose("honest")
+	if s := x.shows(undoes); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	for _, n := range []int64{ahead, undoes, honest} {
+		x.schedule(n)
+	}
+	x.sentBack(undoes)
+	x.until("#honest merged", func() bool { return x.pull(honest).Merged })
+	if !x.pull(ahead).Merged || x.key() != "NEW\n" {
+		t.Fatalf("ahead merged %v, main has %q", x.pull(ahead).Merged, x.key())
+	}
+
+	g.git("fetch", "-q", "origin")
+	g.git("checkout", "-q", "undoes")
+	g.git("merge", "-q", "-m", "main", "origin/main")
+	g.git("checkout", "origin/main", "--", "README.md") // git, too, takes the old one
+	g.git("commit", "-q", "--amend", "--no-edit")
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "undoes")
+	x.pushed(undoes)
+	x.approve(undoes)
+	x.again(undoes)
+	x.until("#undoes merged", func() bool { return x.pull(undoes).Merged })
+	if x.key() != "NEW\n" {
+		t.Fatalf("main has %q", x.key())
+	}
+}
+
+// Nor does it help to have the very merge that the branch then gets, made before the branch had it: it carries its time.
+func TestTheBranchesNextMergeMadeBeforehandIsSentBack(t *testing.T) {
+	x := newFx(t)
+	g := x.tree()
+	g.git("checkout", "-qb", "ahead")
+	g.write("README.md", "NEW\n")
+	g.git("checkout", "-q", "main")
+	g.at = time.Now().Add(time.Hour)
+	g.git("merge", "-q", "--no-ff", "-m", "as the forge will make it", "ahead")
+	g.at = time.Time{}
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("mine", "m\n")
+	g.git("merge", "-q", "-s", "ours", "-m", "nothing of it is kept", "main")
+	undoes := g.propose("undoes")
+	if s := x.shows(undoes); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	x.protect(map[string]any{"enable_push": true})
+	g.gitAs("bruce", "push", "-q", "origin", "main")
+	x.schedule(undoes)
+	x.sentBack(undoes)
+}
+
+// One was approved while it pointed at another branch, an older main: its diff there said nothing of the older key that it
+// holds. Pointed at main, its approvals stand on the forge, and it is sent back.
+func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
+	x := newFx(t)
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branches", map[string]string{"new_branch_name": "older", "old_ref_name": "main"}, nil)
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branch_protections", map[string]any{"rule_name": "older", "enable_approvals_whitelist": true, "approvals_whitelist_username": []string{"aae-review"}}, nil) // so that the forge counts it
+	g := x.tree()
+	old, err := os.ReadFile(g.dir + "/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.changes("newer", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": base64.StdEncoding.EncodeToString([]byte("NEW\n"))}})
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/1/merge", x.repo), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	g.git("fetch", "-q", "origin")
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("README.md", string(old))
+	g.write("mine", "m\n")
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/undoes")
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:undoes", "base": "older", "title": "undoes"}, &p)
+	x.pushed(p.Number)
+	if s := x.shows(p.Number); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	x.approve(p.Number)
+	x.raw("aae-dev", "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", x.repo, p.Number), map[string]string{"base": "main"}, nil)
+	x.pushed(p.Number)
+	x.schedule(p.Number)
+	x.sentBack(p.Number)
+	if c := x.comments(p.Number); !strings.Contains(c, "open another pull request from it") {
+		t.Fatal(c)
+	}
+}
+
+// One was approved when its newest commit had come while it was closed, while the forge may still show the diff of the one before.
+// The commit is then brought to the forge's own copy, its approvals standing: replaced and brought back, which the forge notes; so
+// also one that was noted before, replaced by an honest one and brought back while it was closed; or, of that one, with nothing noted,
+// by a branch deleted and made again. Or whoever was shown it takes their time, and sends the approval when it has been noted.
+func TestOneApprovedOnAnotherCommitsDiffIsSentBack(t *testing.T) {
+	for _, how := range []string{"new", "brought back", "made again", "sent later"} {
+		t.Run(how, func(t *testing.T) { approvedOnAnother(t, how) })
+	}
+}
+
+func approvedOnAnother(t *testing.T, how string) {
+	x := newFx(t)
+	g := x.tree()
+	old, err := os.ReadFile(g.dir + "/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.changes("newer", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": base64.StdEncoding.EncodeToString([]byte("NEW\n"))}})
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/1/merge", x.repo), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	g.git("fetch", "-q", "origin")
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("mine", "m\n")
+	honest := g.git("rev-parse", "HEAD")
+	n := g.propose("undoes")
+	push := func(at string) {
+		t.Helper()
+		g.git("push", "-qf", x.url+"/aae-dev/"+x.name+".git", at+":refs/heads/undoes")
+	}
+	noted := func(commit string, times int) {
+		t.Helper()
+		x.until(fmt.Sprintf("%d pushes of it are noted", times), func() bool {
+			var evs []struct {
+				Type string `json:"type"`
+				Body string `json:"body"`
+			}
+			x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", x.repo, n), nil, &evs)
+			named := 0
+			for _, e := range evs {
+				if e.Type == "pull_push" && strings.Contains(e.Body, commit) {
+					named++
+				}
+			}
+			return named == times
+		})
+		x.pushed(n)
+	}
+	g.write("README.md", string(old))
+	hidden, already := g.git("rev-parse", "HEAD"), 0
+	if how == "brought back" || how == "made again" {
+		push(hidden)
+		noted(hidden, 1)
+		push(honest)
+		noted(hidden, 2)
+		already = 2
+	}
+	x.state(n, "closed")
+	push(hidden)
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/carrier") // brings the commit into the repository
+	var c struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:carrier", "base": "main", "title": "carrier"}, &c)
+	x.pushed(c.Number)          // the forge has worked through what was pushed: opened again before, it would note the commit at once,
+	time.Sleep(2 * time.Second) // and show its diff, as it should
+	x.state(n, "open")
+	x.until("the commit is its head", func() bool { return x.pull(n).Head == hidden })
+	if s := x.shows(n); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	if how != "sent later" {
+		x.review("aae-review", n, "APPROVED", hidden, "ok")
+	}
+	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
+	if how == "made again" {
+		push("")
+		x.until("closed with its branch", func() bool { return x.pull(n).State == "closed" })
+		push(hidden)
+		x.state(n, "open")
+		x.until("the forge has it in its own copy", func() bool { return len(x.shows(n)) == 2 })
+		noted(hidden, already)
+	} else {
+		g.git("commit", "-q", "--amend", "-m", "its twin")
+		push("HEAD")
+		noted(hidden, already+1)
+		push(hidden)
+		noted(hidden, already+2)
+	}
+	x.until("it is its head again", func() bool { return x.pull(n).Head == hidden })
+	if how == "sent later" {
+		x.review("aae-review", n, "APPROVED", hidden, "ok")
+	}
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
+	if ok, _ := x.q.C.weigh(rs, hidden); err != nil || !ok {
+		t.Fatalf("its approval doesn't stand, so this shows nothing: %+v %v", rs, err)
+	}
+	x.schedule(n)
+	x.sentBack(n)
+	if c := x.comments(n); !strings.Contains(c, "It was closed before its last push") || !strings.Contains(c, "open another pull request from it") {
+		t.Fatal(c)
+	}
+}
+
+// One closed and opened again as it was, as AAE has a check run again, keeps the approval from before, also where its giver has given
+// another since. One sent only after that doesn't count: what the forge showed by then isn't noted. Nor where it was begun before
+// that, as a draft; nor where its giver had taken back what they said before it, or was asked for their review again.
+func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
+	x := newFx(t)
+	reviews := func(n int64) string { return fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n) }
+	keeps := x.pr("keeps", map[string]string{"a": "a\n"}, false)
+	late, draft, again := x.pr("late", map[string]string{"b": "b\n"}, false), x.pr("draft", map[string]string{"c": "c\n"}, false), x.pr("again", map[string]string{"d": "d\n"}, false)
+	back := x.pr("back", map[string]string{"e": "e\n"}, false)
+	x.review("aae-review", back, "REQUEST_CHANGES", "", "not like this")
+	anew := x.pr("anew", map[string]string{"f": "f\n"}, false)
+	x.raw("aae-dev", "POST", fmt.Sprintf("/repos/%s/pulls/%d/requested_reviewers", x.repo, anew), map[string]any{"reviewers": []string{"aae-review"}}, nil)
+	begun := map[int64]int64{}
+	for n, file := range map[int64]string{late: "", draft: "c", again: "d"} {
+		rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
+		if err != nil || len(rs) != 1 {
+			t.Fatal(rs, err)
+		}
+		x.raw("bruce", "DELETE", fmt.Sprintf("%s/%d", reviews(n), rs[0].ID), nil, nil)
+		if file != "" {
+			var r struct {
+				ID int64 `json:"id"`
+			}
+			x.raw("aae-review", "POST", reviews(n), map[string]any{"event": "PENDING", "body": "wait", "commit_id": x.pull(n).Head, "comments": []map[string]any{{"path": file, "new_position": 1, "body": "hm"}}}, &r)
+			begun[n] = r.ID
+		}
+	}
+	time.Sleep(1100 * time.Millisecond)
+	for _, n := range []int64{keeps, late, draft, again, back, anew} {
+		x.state(n, "closed")
+		x.state(n, "open")
+		if id := begun[n]; id != 0 {
+			x.raw("aae-review", "POST", fmt.Sprintf("%s/%d", reviews(n), id), map[string]any{"event": "APPROVED", "body": "ok"}, nil)
+		}
+		if n != draft {
+			x.approve(n)
+		}
+		x.schedule(n)
+	}
+	for _, n := range []int64{late, draft, again, back, anew} {
+		x.sent(n)
+		if c := x.comments(n); !strings.Contains(c, "aae-review approved its newest commit after it had been closed and opened again") || !strings.Contains(c, "open another pull request from it") {
+			t.Fatalf("#%d: %s", n, c)
+		}
+	}
+	x.until("#keeps merged", func() bool { return x.pull(keeps).Merged })
+}
+
+// One whose newest commit came sooner after the commit it starts from than can be told apart is sent back too.
+func TestOneTooCloseToWhereItPartsIsSentBack(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Margin = time.Hour
+	n := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a gone", func() bool { _, ok := x.gone(n); return ok })
+	if c := x.comments(n); x.pull(n).Merged || !strings.Contains(c, "or within 1h0m0s") {
+		t.Fatal(c)
 	}
 }
 

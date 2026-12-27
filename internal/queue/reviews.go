@@ -67,19 +67,59 @@ func stillOf(r forge.Review, head string) bool {
 	return r.Commit == head && !r.Stale && r.Official
 }
 
+// asShown: the merge of the first does what the pull request's diff showed whoever approved it (docs/design.md, D13). It does where
+//   - each of them approved it while the forge's timeline vouches that what it showed was this commit's diff, against this branch; and
+//   - the branch already stood, when that began, at the commit that git now merges the two from: that diff was from there too.
+//     Else that commit may have come in with another change, which this one had and undid before; the diff was from
+//     further back and couldn't say so, and the merge would undo it in the branch.
+//
+// Asked of the branch itself, not of the trial: the trials' own merges of those ahead aren't the ones it got.
+func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
+	base, at, err := q.G.Parted(ctx, q.s.Main, e.Head)
+	if err != nil {
+		return false, err
+	}
+	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
+	if err != nil {
+		return false, err
+	}
+	s, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head, rs)
+	if err != nil {
+		return false, err
+	}
+	b := q.C.Branch
+	var blind []string // whose approval stands, and who never saw what it is of. That they did counts also where their next has taken its place: AAE's judge posts as its reviewer
+	for _, r := range rs {
+		if r.Approves && !r.Gone && stillOf(r, e.Head) && !s.Saw[strings.ToLower(r.User)] {
+			blind = append(blind, r.User)
+		}
+	}
+	var why string
+	switch {
+	case s.From.IsZero():
+		why = fmt.Sprintf("It was closed before its last push, or pointed at another branch than %s, or its newest commit came while it was closed. The forge doesn't say which commit's diff it showed then, or against what.", b)
+	case len(blind) > 0:
+		why = fmt.Sprintf("%s approved its newest commit after it had been closed and opened again. The forge doesn't say which commit's diff it showed then.", strings.Join(blind, " and "))
+	case base == "":
+		why = fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
+	case at.Add(q.C.margin()).After(s.From):
+		why = fmt.Sprintf("Git merges it from %s, where %s was only from %s on, and its newest commit had come here by then, or within %s.", short(base), b, at.UTC().Format(time.RFC3339), q.C.margin())
+	default:
+		return true, nil
+	}
+	what := fmt.Sprintf("Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", b, b)
+	if s.Gap { // for good: a push after it doesn't mend that
+		what = fmt.Sprintf("No push mends that here. So close this one, merge %s into the branch, see in the diff against %s that it changes what it is meant to and nothing else, and open another pull request from it, to be approved there for what it does.", b, b)
+	}
+	q.fail(ctx, 0, "failed", "what its merge does may not be what was shown when it was approved",
+		fmt.Sprintf("%s So another diff may have been approved than what the merge does. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. %s", why, b, what))
+	return false, nil
+}
+
 // guarded: the first, passed, may be let go for all that Guards says. What it changes at their paths is read from its
 // trial, which is the merge that is about to be made; one that lacks an approval leaves (docs/design.md, D12).
 func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
 	e.LetBy = nil
-	if len(q.C.Guards) == 0 {
-		return true, nil
-	}
-	if here, err := q.G.Has(ctx, e.Trial); err != nil {
-		return false, err
-	} else if !here {
-		q.resetFrom(0) // lost from the cache: made again at the next look
-		return false, nil
-	}
 	for _, g := range q.C.Guards {
 		var at []string
 		for _, p := range g.Paths {
@@ -176,7 +216,7 @@ func (q *Queue) unmerged(ctx context.Context, e Entry) (string, string) {
 	if err != nil {
 		q.logf("#%d: its reviews can't be read: %v", e.Number, err)
 	}
-	if rs = slices.DeleteFunc(rs, func(r forge.Review) bool { return r.Approves || !r.Official }); len(rs) > 0 {
+	if rs = slices.DeleteFunc(rs, func(r forge.Review) bool { return r.Approves || r.Gone || !r.Official }); len(rs) > 0 {
 		return "the forge didn't merge it after it passed: it still counts " + whose(rs) + " for changes",
 			fmt.Sprintf("%s: it still counts %s for changes. It keeps one through every push, until whoever gave it reviews again, and refuses the merge where the protection of %s blocks on rejected reviews. "+
 				"Sent again as it is, the same would happen. If the protection is meant to block, the queue is to be told (block_on_rejected_reviews in its configuration): then it keeps such a one out, unchecked.", long, whose(rs), q.C.Branch)

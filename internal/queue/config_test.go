@@ -72,3 +72,10 @@ func TestAPathThatMatchesNothingIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// How long the branch must have stood where the two part, unless the configuration of a test says otherwise.
+func TestTheMarginIsThere(t *testing.T) {
+	if m := (Config{}).margin(); m < 6*time.Second || m > 12*time.Second {
+		t.Errorf("%s: the forge takes up to 5 s to have a merge on the branch, and honest pushes come from 12 s on (design.md D13)", m)
+	}
+}

@@ -52,7 +52,7 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    the check runs once more; none again: taken out, said.
 6. **Release.** The first, passed on a tree that is the branch's now, gets the queue's status
    `merge-queue`: `success` on its own head, saying what it passed as and where; but one whose trial changes what only one
-   person lets in, without their approval, is taken out instead (D12). The forge's
+   person lets in, without their approval, is taken out instead (D12), and so is one whose merge may do what its diff didn't show when it was approved (D13). The forge's
    own scheduled merge then merges it, as whoever asked, by its own merge commit. Not merged in
    15 min: taken out, said, with whose request for changes the forge still counts, if one is.
    **None leaves with that `success`:** the forge keeps a request to merge through a closing, a
@@ -235,6 +235,27 @@ that left, with why.
   the queue's `success` on it would have the forge merge whichever still has its request. An override (D4) passes this too, and is kept to
   the person by who has the right to set a status there, not by the queue (D3).
 
+- **D13 What merges is what was shown** (2026-12-27, AAE's t-4757). An approval is recorded as one of a commit, but what was looked at is a diff, and the forge doesn't hold that diff to be what the merge does.
+  A branch could take in another open change with `git merge -s ours`, keeping nothing of it. Its diff said nothing of that, truthfully: the other change wasn't in the branch yet. That one goes in, git's merge base
+  is now that change's commit, and the merge puts back what was there before it, with no conflict, no new commit, and the approval still standing. On purpose or by accident, and in the queue between two
+  that are in it at once. So as the first is let go, beside D12 (`asShown`):
+  1. **The diff that each approver was shown is known,** by the forge's timeline (`Forgejo.Shown`). The last push noted there (`pull_push`) brought the head; the pull request wasn't closed before that push, nor ever pointed at another branch; and whoever's approval of the head
+     stands approved it before it was closed after that, if it was, and didn't take that back. Out of this the two can part with nothing noted, and the approval stands: a commit pushed while it is closed is its head once it is open again, and the forge may still show the diff of the one before; closed and opened
+     once more, the forge may take that commit up, and say nothing. Pointed at another branch (`change_target_branch`), its diff was another. A noted push afterwards mends none of it, since whoever was shown the other diff may send their approval after that push.
+     So such a one is told to be closed for good, and another opened. Nothing is guessed from single events: what isn't vouched for doesn't count.
+  2. **And the merge is made from where that diff was measured:** the head and the branch as it is have one merge base, by who is whose parent; the branch itself has stood there (on its line of first parents), so it didn't come in with another change; and it is dated 10 seconds or more before the head was first named by a push.
+     Then the branch had that commit already whenever anyone looked, so every diff they were shown was measured from it, and a merge from that base does what such a diff says.
+
+  Else it leaves, and is told what to do: merge the branch in, or push an empty commit where there is nothing to merge, after which its diff says it all; or, where the record has a gap, open another pull request.
+  *Closed and opened again as it was,* as AAE has a check run again, it keeps the approvals from before, also where their giver has given another since (AAE's judge posts as its reviewer).
+  An approval is taken back by its giver's request for changes, as it is dismissed by hand or by a push, and, once they approve anew, as they were asked for their review again (D10), unless that was withdrawn. The timeline's order says all of it, and the reviews' own times don't: a draft has the time it was begun, and each review of its giver's touches the times of all that were dismissed.
+  *Why a date:* the forge's merge commit holds nothing secret, so whoever guesses its second can make the same one beforehand and take that in; but it carries that second. *Why 10 s:* the forge had each of 829 merges
+  on the branch within 5 s of its date, and of 1,000 honest pull requests the quickest came 12 s after the merge that it had taken in. A minute would have sent 29 of them back.
+  *Asked of the branch, not of the trial,* whose first parent is a merge of the queue's own that the branch never gets: by the time one is let go, all those ahead are in the branch as the forge merged them.
+  *What it costs:* of the last 700 merges in AAE and 299 in the homelab, 24 would have been sent back for 2, most of them built on another pull request that went in first, and 2 for 1, approved after a check had been run again (none was closed before its last push, or pointed elsewhere). *Why not merge from the older base and compare,* to let those through:
+  it conflicts, or comes out otherwise, for most of them. AAE's boundary asks the same before one joins, so few spend a check on it.
+  *What it rests on:* what is on the branch's line was put there by the forge, as it merged. A fast-forward or a rebase asked for by a person puts commits there with the dates that their author wrote. The forge's times are whole seconds: what falls in the very second of an approval isn't told from what came before it.
+
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 
 - With `merge-queue` required, `apply_to_admins` and push off: a merging account's merge is
@@ -249,6 +270,8 @@ that left, with why.
 - Forgejo 15 has no call for a run's jobs or a job's log (404; D9). A `pull_request_target` run's
   `commit_sha` in `GET /actions/runs` is the pull request's head: for a check pull request, the
   trial.
+- Each push to a pull request, its opening too, is a `pull_push` in the timeline, whose `body` is JSON with `commit_ids`, the newest last (of a forced one, what was and what is). Of the last 999 merges, the last push named the merged commit so in each. A push while it is closed is none, nor is what the forge takes up as it is opened again.
+- Each review is a `review` there as it is sent, with its `review_id`; one written as a draft has another from when it was begun (all 570 of 192 pull requests looked at had theirs). A dismissal by hand or by a push is a `dismiss_review`; one by its giver's next review isn't noted. Asking for somebody's review is a `review_request` with them as `assignee`, and withdrawing that another, with `removed_assignee`: then their approval from before counts again.
 - A pull request's reviews come by pages of 50, from which the forge then leaves out other people's
   unsent drafts: a short page isn't the last, so they are read until a page is empty.
 - The timeline needs a token with `read:issue`. It is read whole, with no page asked for. Asked

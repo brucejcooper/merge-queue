@@ -27,6 +27,7 @@ type Forge interface {
 	OpenPulls(ctx context.Context, repo, base string) ([]forge.Pull, error)
 	Pull(ctx context.Context, repo string, n int64) (forge.Pull, error)
 	Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error)
+	Shown(ctx context.Context, repo string, n int64, commit string, rs []forge.Review) (forge.Shown, error)
 	Reviews(ctx context.Context, repo string, n int64) ([]forge.Review, error)
 	Statuses(ctx context.Context, repo, sha string) (map[string]forge.Status, error)
 	SetStatus(ctx context.Context, repo, sha string, s forge.Status) error
@@ -46,6 +47,7 @@ type Git interface {
 	Tree(ctx context.Context, sha string) (string, error)
 	Rev(ctx context.Context, ref string) (string, error)
 	Changes(ctx context.Context, sha string, paths []string) (bool, error)
+	Parted(ctx context.Context, on, head string) (base string, at time.Time, err error)
 	Merge(ctx context.Context, on, head, message string) (sha, tree string, conflict bool, err error)
 	Push(ctx context.Context, sha, branch string) error
 	Delete(ctx context.Context, branch string) error
@@ -66,6 +68,7 @@ type Config struct {
 	AtOnce    int           `json:"at_once"`   // how many trials are checked at once
 	Timeout   time.Duration `json:"-"`         // how long a trial's check may give no result
 	Release   time.Duration `json:"-"`         // how long the forge may take to merge one let go; 0: releaseWait
+	Margin    time.Duration `json:"-"`         // how long before a commit came the branch must have stood where they part; 0: partedMargin (design.md D13)
 	Context   string        `json:"context"`   // the queue's own status: merge-queue
 	Tell      string        `json:"tell"`      // who is told of what went round the queue
 	Page      string        `json:"page"`      // the queue's page, for links
@@ -94,6 +97,13 @@ func (c Config) release() time.Duration {
 		return releaseWait
 	}
 	return c.Release
+}
+
+func (c Config) margin() time.Duration {
+	if c.Margin == 0 {
+		return partedMargin
+	}
+	return c.Margin
 }
 
 // sound: the queue holds something back. With no Checks every trial passes unchecked, and with no Approvals one that
@@ -209,6 +219,10 @@ const goneKept = 50
 
 // releaseWait is how long the forge may take to merge one whose status says it passed.
 const releaseWait = 15 * time.Minute
+
+// partedMargin: the forge dates a merge, and the branch has it up to 5 s later; of 1,000 honest merges the one
+// quickest after the merge that it had taken in came 12 s after (AAE t-4757, 2026-12-27).
+const partedMargin = 10 * time.Second
 
 // Queue is one branch's.
 type Queue struct {
@@ -983,8 +997,8 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 			q.fail(ctx, 0, "failed", why, long)
 		}
 	case e.Passed && e.OnTree == q.s.MainTree:
-		if ok, err := q.guarded(ctx, e); err != nil {
-			q.logf("#%d stays: whether it changes what only one person lets in can't be told: %v", e.Number, err)
+		if ok, err := q.letGo(ctx, e); err != nil {
+			q.logf("#%d stays: whether it may go in can't be told: %v", e.Number, err)
 			return
 		} else if !ok {
 			return
@@ -998,6 +1012,20 @@ func (q *Queue) release(ctx context.Context, unread map[int64]bool) {
 		e.Released, e.Said = q.now(), desc
 		q.logf("#%d released: %s", e.Number, desc)
 	}
+}
+
+// letGo: the first, passed, may be merged for what only its merge shows: its trial is that merge. One that may not leaves.
+func (q *Queue) letGo(ctx context.Context, e *Entry) (bool, error) {
+	if here, err := q.G.Has(ctx, e.Trial); err != nil {
+		return false, err
+	} else if !here {
+		q.resetFrom(0) // lost from the cache: made again at the next look
+		return false, nil
+	}
+	if ok, err := q.asShown(ctx, e); err != nil || !ok {
+		return false, err
+	}
+	return q.guarded(ctx, e)
 }
 
 // tellPlaces sets each one's status to where it is, when that changes.
