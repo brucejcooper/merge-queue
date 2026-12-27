@@ -90,7 +90,7 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	b := q.C.Branch
 	var blind []string // whose approval stands, and who never saw what it is of. That they did counts also where their next has taken its place: AAE's judge posts as its reviewer
 	for _, r := range rs {
-		if r.Approves && !r.Gone && r.Commit == e.Head && !s.Saw[strings.ToLower(r.User)] {
+		if r.Approves && !r.Gone && stillOf(r, e.Head) && !s.Saw[strings.ToLower(r.User)] {
 			blind = append(blind, r.User)
 		}
 	}

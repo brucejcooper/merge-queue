@@ -261,11 +261,17 @@ func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string
 		Body    string    `json:"body"`
 		Review  int64     `json:"review_id"`
 		Created time.Time `json:"created_at"`
+		// Of a review_request: whose is asked for, and that it no longer is.
+		Of struct {
+			Login string `json:"login"`
+		} `json:"assignee"`
+		Withdrawn bool `json:"removed_assignee"`
 	}
 	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
 		return Shown{}, err
 	}
 	of, sent := map[int64]Review{}, map[int64]int{}
+	anew := map[string]bool{} // whose review is asked for: their approval from before doesn't count on the forge until that is withdrawn
 	for _, r := range rs {
 		of[r.ID] = r
 	}
@@ -298,11 +304,13 @@ func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string
 		case "review":
 			switch {
 			case !known || sent[e.Review] != i: // a comment, or as it was begun
-			case !r.Approves:
+			case r.Approves && r.Commit == commit && !s.From.IsZero() && !s.Gap:
+				s.Saw[who], anew[who] = true, false
+			case !r.Approves || anew[who]:
 				delete(s.Saw, who)
-			case r.Commit == commit && !s.From.IsZero() && !s.Gap:
-				s.Saw[who] = true
 			}
+		case "review_request":
+			anew[strings.ToLower(e.Of.Login)] = !e.Withdrawn
 		case "dismiss_review": // by hand, or by a push; not by its giver's next review
 			if known {
 				delete(s.Saw, who)

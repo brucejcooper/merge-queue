@@ -185,6 +185,9 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 	sent := func(id int64) string {
 		return fmt.Sprintf(`{"type":"review","review_id":%d,"created_at":"2026-12-20T12:00:00+08:00"}`, id)
 	}
+	asked := func(who string, withdrawn bool) string {
+		return fmt.Sprintf(`{"type":"review_request","review_id":7,"assignee":{"login":%q},"removed_assignee":%v,"created_at":"2026-12-20T12:00:00+08:00"}`, who, withdrawn)
+	}
 	dismissed := func(id int64) string { return strings.Replace(sent(id), "review", "dismiss_review", 1) }
 	rs := []Review{ // 9 is a comment, which isn't among them
 		{ID: 1, User: "Ann", Approves: true, Commit: "h", Gone: true}, {ID: 2, User: "ann", Commit: "h", Gone: true}, {ID: 3, User: "ann", Approves: true, Commit: "h"},
@@ -208,6 +211,11 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 		"changes asked for first":             {[]string{push(1, "h"), sent(5), sent(6), shut}, 1, true, "bob"},
 		"another's request takes none back":   {[]string{push(1, "h"), sent(1), sent(5), shut, sent(3)}, 1, true, "ann"},
 		"dismissed by hand, and again":        {[]string{push(1, "h"), sent(1), dismissed(1), shut, sent(3)}, 1, true, ""},
+		"asked for again, and given":          {[]string{push(1, "h"), sent(1), asked("Ann", false), shut, sent(3)}, 1, true, ""},
+		"asked for again, given in time":      {[]string{push(1, "h"), sent(1), asked("Ann", false), sent(3), shut}, 1, true, "ann"},
+		"asked for again, and withdrawn":      {[]string{push(1, "h"), sent(1), asked("Ann", false), asked("Ann", true), shut, sent(3)}, 1, true, "ann"},
+		"another is asked":                    {[]string{push(1, "h"), sent(1), asked("bob", false), shut, sent(3)}, 1, true, "ann"},
+		"asked for at first":                  {[]string{push(1, "h"), asked("Ann", false), sent(1), shut, sent(3)}, 1, true, "ann"},
 		"a comment takes none back":           {[]string{push(1, "h"), sent(1), sent(9), shut, sent(3)}, 1, true, "ann"},
 		"begun as a draft, sent after":        {[]string{push(1, "h"), sent(3), shut, sent(3)}, 1, true, ""},
 		"begun as a draft, sent before":       {[]string{push(1, "h"), sent(3), sent(3), shut}, 1, true, "ann"},

@@ -1118,6 +1118,7 @@ func TestTheBranchesNextMergeMadeBeforehandIsSentBack(t *testing.T) {
 func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
 	x := newFx(t)
 	x.raw("bruce", "POST", "/repos/"+x.repo+"/branches", map[string]string{"new_branch_name": "older", "old_ref_name": "main"}, nil)
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branch_protections", map[string]any{"rule_name": "older", "enable_approvals_whitelist": true, "approvals_whitelist_username": []string{"aae-review"}}, nil) // so that the forge counts it
 	g := x.tree()
 	old, err := os.ReadFile(g.dir + "/README.md")
 	if err != nil {
@@ -1252,7 +1253,7 @@ func approvedOnAnother(t *testing.T, how string) {
 
 // One closed and opened again as it was, as AAE has a check run again, keeps the approval from before, also where its giver has given
 // another since. One sent only after that doesn't count: what the forge showed by then isn't noted. Nor where it was begun before
-// that, as a draft; nor where its giver had taken back what they said before it.
+// that, as a draft; nor where its giver had taken back what they said before it, or was asked for their review again.
 func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 	x := newFx(t)
 	reviews := func(n int64) string { return fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n) }
@@ -1260,6 +1261,8 @@ func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 	late, draft, again := x.pr("late", map[string]string{"b": "b\n"}, false), x.pr("draft", map[string]string{"c": "c\n"}, false), x.pr("again", map[string]string{"d": "d\n"}, false)
 	back := x.pr("back", map[string]string{"e": "e\n"}, false)
 	x.review("aae-review", back, "REQUEST_CHANGES", "", "not like this")
+	anew := x.pr("anew", map[string]string{"f": "f\n"}, false)
+	x.raw("aae-dev", "POST", fmt.Sprintf("/repos/%s/pulls/%d/requested_reviewers", x.repo, anew), map[string]any{"reviewers": []string{"aae-review"}}, nil)
 	begun := map[int64]int64{}
 	for n, file := range map[int64]string{late: "", draft: "c", again: "d"} {
 		rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
@@ -1276,7 +1279,7 @@ func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 		}
 	}
 	time.Sleep(1100 * time.Millisecond)
-	for _, n := range []int64{keeps, late, draft, again, back} {
+	for _, n := range []int64{keeps, late, draft, again, back, anew} {
 		x.state(n, "closed")
 		x.state(n, "open")
 		if id := begun[n]; id != 0 {
@@ -1287,7 +1290,7 @@ func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 		}
 		x.schedule(n)
 	}
-	for _, n := range []int64{late, draft, again, back} {
+	for _, n := range []int64{late, draft, again, back, anew} {
 		x.sent(n)
 		if c := x.comments(n); !strings.Contains(c, "aae-review approved its newest commit after it had been closed and opened again") || !strings.Contains(c, "open another pull request from it") {
 			t.Fatalf("#%d: %s", n, c)
