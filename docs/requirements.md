@@ -27,7 +27,8 @@ inside a batch could not be traced to its own merge.
   merge. Such a pull request doesn't merge without it, also when that check never starts. The others don't need it.
   Those behind such a one wait for it as for any other ahead of them (REQ-3), and no longer. (AAE's t-4132: the whole secrets machine tried in a VM, 20 minutes on the one machine that can.)
 - **REQ-14 What only one person lets in.** A repository can name paths, and whose approval a change there needs besides the usual one.
-  A pull request that changes one of them as it merges goes in only with that person's own approval of its newest commit, standing until it is merged. What counts is the merge that is made: also when
+  A pull request that changes one of them as it merges goes in only with that person's own approval, standing until it is merged: of its newest commit, or of an earlier one that did just the same to those files, by git's hashes, as the person was shown it.
+  So their yes holds however often the branch is merged in, and whatever else the pull request changes since, and no longer than what they said it to. (AAE's t-3929: one came to its person four times with the same change of them.) What counts is the merge that is made: also when
   its own changes don't show it, because the branch, or one ahead of it, has moved a file there meanwhile. One that leaves them alone needs nothing more, however often they
   change on the branch. (AAE's t-4443: 22 of 23 merges that AAE sent back for such a file had never touched it, since it could only guess at the merge.)
 - **REQ-15 What merges is what was shown.** A pull request goes in only where its merge does what its diff showed those who approved it, and only where

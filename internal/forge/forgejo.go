@@ -325,7 +325,9 @@ func (f *Forgejo) Yes(ctx context.Context, repo string, n int64, who string, rs 
 				}
 			}
 		case e.Type == "review" && theirs && sent[r.ID] == i:
-			last = r
+			if last = r; named[r.Commit].IsZero() { // what it showed then isn't known: no push had named it
+				last = Review{}
+			}
 		case e.Type == "dismiss_review" && theirs && r.ID == last.ID && (e.User.Login == "" || strings.EqualFold(e.User.Login, who)):
 			last = Review{}
 		}
@@ -352,13 +354,18 @@ type event struct {
 	Withdrawn bool `json:"removed_assignee"`
 }
 
-// pushed are the commits that a push brought, oldest first; of a forced one, what was and what is.
+// pushed are the commits that a push brought, oldest first. A forced one's note has what was there, then what is: the first
+// didn't come by it.
 func (e event) pushed() []string {
 	var push struct {
 		Commits []string `json:"commit_ids"`
+		Forced  bool     `json:"is_force_push"`
 	}
 	if json.Unmarshal([]byte(e.Body), &push) != nil {
 		return nil
+	}
+	if push.Forced && len(push.Commits) > 1 {
+		return push.Commits[1:]
 	}
 	return push.Commits
 }

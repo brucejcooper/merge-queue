@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,18 +120,28 @@ func (g *Git) Merge(ctx context.Context, on, head, message string) (sha, tree st
 // Changes: what a trial (Merge's commit) brings to the one it was made on differs at one of the
 // paths, each a file or a directory, taken as it is written. A file moved away counts as changed.
 func (g *Git) Changes(ctx context.Context, sha string, paths []string) (bool, error) {
-	out, err := g.differ(ctx, sha+"^1", sha, paths)
-	return out != "", err
+	d, err := g.differ(ctx, sha+"^1", sha, paths)
+	return len(d) > 0, err
 }
 
-// differ is what differs at the paths, a line for each file: its mode and hash before and after.
-func (g *Git) differ(ctx context.Context, from, to string, paths []string) (string, error) {
-	args := []string{"diff", "--raw", "--no-abbrev", "--no-renames", from, to, "--"}
-	return g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
+// differ is what differs at the paths: of each file, its mode and hash before and after.
+func (g *Git) differ(ctx context.Context, from, to string, paths []string) (map[string]string, error) {
+	args := []string{"diff", "--raw", "-z", "--no-abbrev", "--no-renames", from, to, "--"}
+	out, err := g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
+	if err != nil {
+		return nil, err
+	}
+	// ":<mode before> <mode after> <hash before> <hash after> <how>", then the path as it is, each ended by a NUL.
+	d, f := map[string]string{}, strings.Split(out, "\x00")
+	for i := 0; i+1 < len(f); i += 2 {
+		d[f[i+1]] = f[i]
+	}
+	return d, nil
 }
 
-// Same: a trial does to every file at the paths just what a commit did that parted from the branch at base: each goes from
-// the same content to the same. Never where one is a link, or anything but a file: what that leads to is content too.
+// Same: a trial does to the files at the paths what a commit did that parted from the branch at base, and nothing else. Each that
+// the trial changes goes from the same content to the same as in the commit; and each other that the commit changed is in the
+// branch already as the commit has it. Never where the trial makes one a link, or anything but a file: what that leads to is content too.
 func (g *Git) Same(ctx context.Context, base, commit, sha string, paths []string) (bool, error) {
 	was, err := g.differ(ctx, base, commit, paths)
 	if err != nil {
@@ -140,12 +151,17 @@ func (g *Git) Same(ctx context.Context, base, commit, sha string, paths []string
 	if err != nil {
 		return false, err
 	}
-	for _, l := range strings.Split(is, "\n") { // ":<mode before> <mode after> <hash before> <hash after> <how>\t<path>"
-		if f := strings.Fields(l); len(f) < 2 || !slices.Contains([]string{"100644", "100755", "000000"}, f[1]) {
+	for path, how := range is {
+		if was[path] != how || !slices.Contains([]string{"100644", "100755", "000000"}, strings.Fields(how)[1]) {
 			return false, nil
 		}
+		delete(was, path)
 	}
-	return was == is, nil
+	if len(was) == 0 {
+		return true, nil
+	}
+	other, err := g.differ(ctx, commit, sha, slices.Collect(maps.Keys(was)))
+	return len(other) == 0, err
 }
 
 // Bring has a commit here, where the forge has it still: one that a forced push took out of its pull request was never

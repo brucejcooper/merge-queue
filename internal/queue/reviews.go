@@ -165,14 +165,14 @@ func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
 				"left open, this one may be merged by the forge when the other has passed, since they share the commit.", g.By, g.By)
 		}
 		q.fail(ctx, 0, "failed", fmt.Sprintf("as it merges it changes %s, and %s hasn't approved it", what, g.By),
-			fmt.Sprintf("Merged onto %s as that is now, it changes %s. What changes that goes in only with %s's own approval of the pull request's newest commit, and there is none. %s", q.C.Branch, what, g.By, how))
+			fmt.Sprintf("Merged onto %s as that is now, it changes %s. What changes that goes in only with %s's own approval, of the pull request's newest commit or of an earlier one that did just the same there, and there is none. %s", q.C.Branch, what, g.By, how))
 		return false, nil
 	}
 	return true, nil
 }
 
-// stillYes: they approved an earlier commit, haven't said otherwise since, and the merge does just the same at those paths as
-// that commit did as they were shown it: by git's hashes of what is there before and after. So however much else has moved, and
+// stillYes: they approved an earlier commit, haven't said otherwise since, and the merge does at those paths what
+// that commit did as they were shown it, by git's hashes of what is there before and after, or leaves it as they approved it. So however much else has moved, and
 // however often the branch was merged in, their yes to that is to what goes in (docs/design.md, D12). As they were shown it: the commit
 // parts from the branch in one place, where the branch had stood already when it came (as D13 asks of the newest).
 func (q *Queue) stillYes(ctx context.Context, e *Entry, g Guard, rs []forge.Review) (bool, error) {
