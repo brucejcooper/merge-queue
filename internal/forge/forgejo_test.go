@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Forgejo 15 lists a repository's whole history of runs when a request names no page, whatever its
@@ -167,5 +168,22 @@ func TestExcerptKeepsTheReasonLastAndTheCompilers(t *testing.T) {
 	want = at + "b/b.go:3:12: cannot use x as string value\n" + at + "\thave int\n" + at + "FAIL\tt/b [build failed]"
 	if got := Excerpt(build, 60); got != want {
 		t.Fatalf("%q; want %q", got, want)
+	}
+}
+
+// When a commit came is by the first push that named it, in words of the forge's own: a comment's aren't.
+func TestCameIsByTheFirstPushOfIt(t *testing.T) {
+	f := &Forgejo{Token: "tk", URL: server(t, map[string]string{"/api/v1/repos/o/r/issues/7/timeline": `[
+		{"type":"comment","body":"{\"commit_ids\":[\"b\"]}","created_at":"2026-12-20T01:00:00+08:00"},
+		{"type":"pull_push","body":"{\"is_force_push\":false,\"commit_ids\":[\"a\",\"b\"]}","created_at":"2026-12-20T09:00:00+08:00"},
+		{"type":"pull_push","body":"{\"is_force_push\":true,\"commit_ids\":[\"b\",\"c\"]}","created_at":"2026-12-20T10:00:00+08:00"},
+		{"type":"pull_push","body":"{\"is_force_push\":true,\"commit_ids\":[\"c\",\"b\"]}","created_at":"2026-12-20T11:00:00+08:00"}]`}).URL}
+	for commit, want := range map[string]string{"b": "2026-12-20T01:00:00Z", "c": "2026-12-20T02:00:00Z", "other": "0001-01-01T00:00:00Z"} {
+		if at, err := f.Came(context.Background(), "o/r", 7, commit); err != nil || at.UTC().Format(time.RFC3339) != want {
+			t.Errorf("%s: %v %v; want %s", commit, at, err, want)
+		}
+	}
+	if at, err := f.Came(context.Background(), "o/r", 8, "b"); err == nil {
+		t.Errorf("a timeline that can't be read: %v", at)
 	}
 }

@@ -235,6 +235,29 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 	return on, by, at, nil
 }
 
+// Came is when a commit first came to a pull request, by the forge's own clock: opening one is a push
+// too. Zero: its timeline names no push of it.
+func (f *Forgejo) Came(ctx context.Context, repo string, n int64, commit string) (time.Time, error) {
+	var evs []struct {
+		Type    string    `json:"type"`
+		Body    string    `json:"body"`
+		Created time.Time `json:"created_at"`
+	}
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
+		return time.Time{}, err
+	}
+	var came time.Time
+	for _, e := range evs {
+		var push struct {
+			Commits []string `json:"commit_ids"`
+		}
+		if e.Type == "pull_push" && json.Unmarshal([]byte(e.Body), &push) == nil && slices.Contains(push.Commits, commit) && (came.IsZero() || e.Created.Before(came)) {
+			came = e.Created
+		}
+	}
+	return came, nil
+}
+
 // Review is a verdict on a pull request: an approval, or a request for changes.
 type Review struct {
 	ID       int64

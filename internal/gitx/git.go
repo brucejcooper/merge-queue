@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -25,8 +26,9 @@ type Git struct {
 	Email string
 }
 
+// Without the commit graph: with it an older git goes by commits' dates too, which whoever makes one writes.
 func (g *Git) run(ctx context.Context, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.Dir}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.Dir, "-c", "core.commitGraph=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "HOME="+g.Dir)
 	if g.Token != "" {
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: token "+g.Token)
@@ -119,6 +121,26 @@ func (g *Git) Changes(ctx context.Context, sha string, paths []string) (bool, er
 	args := []string{"diff", "--name-only", "--no-renames", sha + "^1", sha, "--"}
 	out, err := g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
 	return out != "", err
+}
+
+// Parted is where head parted from the branch at on, and that commit's date: their one merge base, when it is a
+// commit that the branch itself has stood at (on its line of first parents). Base is "" where there are several, or
+// the one came in with another branch.
+func (g *Git) Parted(ctx context.Context, on, head string) (base string, at time.Time, err error) {
+	bases, err := g.run(ctx, nil, "merge-base", "--all", on, head)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	line, err := g.run(ctx, nil, "rev-list", "--first-parent", on)
+	if err != nil || !slices.Contains(strings.Fields(line), bases) { // of several, no one line is all of them
+		return "", time.Time{}, err
+	}
+	date, err := g.run(ctx, nil, "show", "-s", "--format=%cI", bases)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	at, err = time.Parse(time.RFC3339, date)
+	return bases, at, err
 }
 
 // Push puts a commit at a branch of the fork, whatever was there.

@@ -17,6 +17,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -93,7 +94,8 @@ func (x *fx) queue(cache string) *Queue {
 	c := Config{Repo: x.repo, Branch: "main", ForkOwner: trials, Checks: []string{checkCtx},
 		ChecksIf: []CheckIf{{Check: vaultCtx, Paths: []string{"vault", "lock"}}}, Approvers: []string{"aae-review", "ann"},
 		Guards:    []Guard{{By: "ann", Paths: []string{"keys", "kept"}}},
-		Timeout:   time.Hour, // a test that isn't about it never meets it, however busy the machine
+		Margin:    -time.Nanosecond, // a test branches in the very second of the commit that it starts from
+		Timeout:   time.Hour,        // a test that isn't about it never meets it, however busy the machine
 		Approvals: 1, AtOnce: 2, Context: "merge-queue", Tell: "bruce"}
 	g := &gitx.Git{Dir: cache, Token: x.tok[trials], Name: "merge-queue", Email: "mq@localhost",
 		Base: x.url + "/" + x.repo + ".git", Fork: x.url + "/" + trials + "/" + x.name + ".git"}
@@ -942,6 +944,177 @@ func TestALostTrialIsntLetGoUnread(t *testing.T) {
 	x.left(b, "kept")
 	if !x.pull(a).Merged || strings.Contains(said.String(), "can't be told") {
 		t.Fatalf("#a merged %v; %s", x.pull(a).Merged, said)
+	}
+}
+
+// tree is a clone to make by git what no call of the forge's makes, as aae-dev, dated at.
+type tree struct {
+	x   *fx
+	dir string
+	at  time.Time
+}
+
+func (x *fx) tree() *tree {
+	g := &tree{x: x, dir: x.t.TempDir()}
+	g.git("clone", "-q", x.url+"/"+x.repo+".git", ".")
+	return g
+}
+
+func (g *tree) git(args ...string) string { g.x.t.Helper(); return g.gitAs("aae-dev", args...) }
+
+func (g *tree) gitAs(who string, args ...string) string {
+	g.x.t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "http.extraHeader=Authorization: token " + g.x.tok[who]}, args...)...)
+	cmd.Dir = g.dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	if !g.at.IsZero() {
+		cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE="+g.at.Format(time.RFC3339), "GIT_COMMITTER_DATE="+g.at.Format(time.RFC3339))
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		g.x.t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// write commits a file on the branch that is checked out.
+func (g *tree) write(name, content string) {
+	g.x.t.Helper()
+	if err := os.WriteFile(g.dir+"/"+name, []byte(content), 0o600); err != nil {
+		g.x.t.Fatal(err)
+	}
+	g.git("add", name)
+	g.git("commit", "-qm", name)
+}
+
+// propose pushes the branch that is checked out to aae-dev's fork, and opens its pull request, approved.
+func (g *tree) propose(branch string) int64 {
+	x := g.x
+	x.t.Helper()
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/"+branch)
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:" + branch, "base": "main", "title": branch}, &p)
+	x.pushed(p.Number)
+	x.approve(p.Number)
+	return p.Number
+}
+
+// shows are the files in a pull request's diff.
+func (x *fx) shows(n int64) (names []string) {
+	x.t.Helper()
+	var fs []struct {
+		Name string `json:"filename"`
+	}
+	x.raw("aae-review", "GET", fmt.Sprintf("/repos/%s/pulls/%d/files", x.repo, n), nil, &fs)
+	for _, f := range fs {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// key is what main has in the file that the change ahead sets.
+func (x *fx) key() string {
+	x.t.Helper()
+	var f struct {
+		Content string `json:"content"`
+	}
+	x.raw("bruce", "GET", "/repos/"+x.repo+"/contents/README.md?ref=main", nil, &f)
+	b, err := base64.StdEncoding.DecodeString(f.Content)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// sentBack: it left, as its merge may not be what was shown, and is told what to do.
+func (x *fx) sentBack(n int64) {
+	x.t.Helper()
+	x.until(fmt.Sprintf("#%d gone", n), func() bool { _, ok := x.gone(n); return ok })
+	if g, _ := x.gone(n); g.Result != "failed" || !strings.Contains(g.Why, "may not be what was shown") || x.pull(n).Merged || x.queueStatus(n) != "failure" ||
+		!strings.Contains(x.comments(n), "Merge main into the branch, see in the diff against main") {
+		x.t.Fatalf("%+v; comments: %s", g, x.comments(n))
+	}
+	if x.key() != "NEW\n" {
+		x.t.Fatalf("main has %q", x.key())
+	}
+}
+
+// One took in the change ahead of it and kept nothing of that, which its diff can't show while that change isn't in the
+// branch. Git would merge it from that change, and so undo it. An honest one beside it goes in, and so does this one
+// once it has taken the branch in, and its diff says what it does (design.md D13).
+func TestWhatUndoesTheOneAheadUnseenIsSentBack(t *testing.T) {
+	x := newFx(t)
+	g := x.tree()
+	g.git("checkout", "-qb", "ahead")
+	g.write("README.md", "NEW\n")
+	ahead := g.propose("ahead")
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("mine", "m\n")
+	g.git("merge", "-q", "-s", "ours", "-m", "nothing of it is kept", "ahead")
+	undoes := g.propose("undoes")
+	g.git("checkout", "-qb", "honest", "origin/main")
+	g.write("other", "o\n")
+	honest := g.propose("honest")
+	if s := x.shows(undoes); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	for _, n := range []int64{ahead, undoes, honest} {
+		x.schedule(n)
+	}
+	x.sentBack(undoes)
+	x.until("#honest merged", func() bool { return x.pull(honest).Merged })
+	if !x.pull(ahead).Merged || x.key() != "NEW\n" {
+		t.Fatalf("ahead merged %v, main has %q", x.pull(ahead).Merged, x.key())
+	}
+
+	g.git("fetch", "-q", "origin")
+	g.git("checkout", "-q", "undoes")
+	g.git("merge", "-q", "-m", "main", "origin/main")
+	g.git("checkout", "origin/main", "--", "README.md") // git, too, takes the old one
+	g.git("commit", "-q", "--amend", "--no-edit")
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "undoes")
+	x.pushed(undoes)
+	x.approve(undoes)
+	x.again(undoes)
+	x.until("#undoes merged", func() bool { return x.pull(undoes).Merged })
+	if x.key() != "NEW\n" {
+		t.Fatalf("main has %q", x.key())
+	}
+}
+
+// Nor does it help to have the very merge that the branch then gets, made before the branch had it: it carries its time.
+func TestTheBranchesNextMergeMadeBeforehandIsSentBack(t *testing.T) {
+	x := newFx(t)
+	g := x.tree()
+	g.git("checkout", "-qb", "ahead")
+	g.write("README.md", "NEW\n")
+	g.git("checkout", "-q", "main")
+	g.at = time.Now().Add(time.Hour)
+	g.git("merge", "-q", "--no-ff", "-m", "as the forge will make it", "ahead")
+	g.at = time.Time{}
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("mine", "m\n")
+	g.git("merge", "-q", "-s", "ours", "-m", "nothing of it is kept", "main")
+	undoes := g.propose("undoes")
+	if s := x.shows(undoes); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	x.protect(map[string]any{"enable_push": true})
+	g.gitAs("bruce", "push", "-q", "origin", "main")
+	x.schedule(undoes)
+	x.sentBack(undoes)
+}
+
+// One whose newest commit came sooner after the commit it starts from than can be told apart is sent back too.
+func TestOneTooCloseToWhereItPartsIsSentBack(t *testing.T) {
+	x := newFx(t)
+	x.q.C.Margin = time.Hour
+	n := x.pr("a", map[string]string{"a.txt": "a\n"}, true)
+	x.until("#a gone", func() bool { _, ok := x.gone(n); return ok })
+	if c := x.comments(n); x.pull(n).Merged || !strings.Contains(c, "or within 1h0m0s") {
+		t.Fatal(c)
 	}
 }
 

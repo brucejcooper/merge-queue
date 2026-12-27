@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -131,5 +132,55 @@ func TestMergeTellsAConflictFromAFailure(t *testing.T) {
 	}
 	if _, _, conflict, err := g.Merge(ctx, main, other, "trial"); conflict || err == nil {
 		t.Errorf("a lost object: conflict %v, %v", conflict, err)
+	}
+}
+
+// Where two part is told by who is whose parent, and counts only where the branch itself has stood there.
+func TestPartedIsWhereTheBranchStood(t *testing.T) {
+	dir := t.TempDir()
+	git := func(date string, args ...string) string {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		c.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	const day1, day2, day3, old = "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z", "2020-01-01T00:00:00Z"
+	git(day1, "init", "-q")
+	empty := git(day1, "write-tree")
+	made := 0
+	commit := func(date string, parents ...string) string {
+		made++ // two of the same date and parents are two
+		args := []string{"commit-tree", "-m", strconv.Itoa(made), empty}
+		for _, p := range parents {
+			args = append(args, "-p", p)
+		}
+		return git(date, args...)
+	}
+	root := commit(day1)
+	other := commit(day2, root) // another change, in the branch since
+	main := commit(day3, commit(day2, root, commit(old, root)), other)
+	mine := commit(day2, root)
+	for _, c := range []struct{ name, head, base, at string }{
+		{"left alone", mine, root, day1},
+		{"the branch taken in", commit(day3, mine, main), main, day3},
+		{"the branch taken in, by commits dated 2020", commit(old, mine, commit(old, mine, main)), main, day3},
+		{"another change that came in", commit(day3, mine, other), "", ""},
+		{"the branch and another change, crossed", commit(day3, mine, git(day3, "rev-parse", main+"^1"), other), "", ""},
+	} {
+		base, at, err := (&Git{Dir: dir}).Parted(context.Background(), main, c.head)
+		is := ""
+		if !at.IsZero() {
+			is = at.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		if err != nil || base != c.base || is != c.at {
+			t.Errorf("%s: %q %q %v", c.name, base, is, err)
+		}
+	}
+	if base, _, err := (&Git{Dir: dir}).Parted(context.Background(), main, commit(day3)); err == nil {
+		t.Errorf("nothing in common: %q", base)
 	}
 }
