@@ -34,6 +34,10 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    A conflict is what git calls one (`merge-tree` ends with 1), or no history in common with the
    branch. Any other failure of git (a full disk, an object lost from the cache) takes nothing
    out: the look says it, on the page too, and the next one tries again.
+   A trial is made from the forge's own copy of a pull request (`refs/pull/N/head`), and joining goes by the head that the forge's API names. The two differ for a second or two after a push, and
+   for good where the forge never takes the push in (the facts below say when). Nothing behind such a one can be tried, so it may stay a minute (`takenWait`); then it leaves, status `failure`,
+   and is told what works: a push, or, as in D13 where the forge's record has a gap, another pull request. (Until 2026-12-27 it stayed for ever, and every merge behind it with it: AAE's t-4794.)
+   One with no such copy at all is treated the same.
 5. **Checks.** A trial passes when each of `checks` (`pr / check (pull_request_target)`), and each of
    `checks_if_changed` that its pull request needs (D11), is `success` on its commit. What goes wrong with a trial (its check fails, or in
    step 4 it conflicts) counts against its pull request only when all those ahead of it have
@@ -271,6 +275,7 @@ that left, with why.
   `commit_sha` in `GET /actions/runs` is the pull request's head: for a check pull request, the
   trial.
 - Each push to a pull request, its opening too, is a `pull_push` in the timeline, whose `body` is JSON with `commit_ids`, the newest last (of a forced one, what was and what is). Of the last 999 merges, the last push named the merged commit so in each. A push while it is closed is none, nor is what the forge takes up as it is opened again.
+- The API's `head.sha` is the head branch's newest commit, read there; `refs/pull/N/head` is the forge's copy, which it renews as it works through a push, for the pull requests that are open then. So a commit pushed while one is closed is its head once it is open again, and the copy stays at the one before until the next push, or until the forge takes it up as it is closed and opened once more. A copy that fails (`PushToBaseRepo`) is logged and not tried again, and no `pull_push` is noted. An approval of the new commit, which needs that commit in the repository (another pull request has it), is stale at once where its diff differs from the copy's, and counts where it doesn't: an empty commit, or the branch merged in.
 - Each review is a `review` there as it is sent, with its `review_id`; one written as a draft has another from when it was begun (all 570 of 192 pull requests looked at had theirs). A dismissal by hand or by a push is a `dismiss_review`; one by its giver's next review isn't noted. Asking for somebody's review is a `review_request` with them as `assignee`, and withdrawing that another, with `removed_assignee`: then their approval from before counts again.
 - A pull request's reviews come by pages of 50, from which the forge then leaves out other people's
   unsent drafts: a short page isn't the last, so they are read until a page is empty.

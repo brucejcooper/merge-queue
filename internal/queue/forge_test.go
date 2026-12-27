@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -1249,6 +1250,127 @@ func approvedOnAnother(t *testing.T, how string) {
 	if c := x.comments(n); !strings.Contains(c, "It was closed before its last push") || !strings.Contains(c, "open another pull request from it") {
 		t.Fatal(c)
 	}
+}
+
+// onDisk is git update-ref in the forge's own repository: for what the forge does only when something fails there.
+func (x *fx) onDisk(args ...string) {
+	x.t.Helper()
+	dir := filepath.Join(filepath.Dir(os.Getenv("MQ_FORGE_JSON")), "repos", x.repo+".git")
+	if out, err := exec.Command("git", append([]string{"-C", dir, "update-ref"}, args...)...).CombinedOutput(); err != nil {
+		x.t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// One is pushed to while it is closed, and opened again: the forge names the new commit as its head, and keeps its own copy
+// (refs/pull/N/head), which the trials are made from, at the one before, for good. Or it failed as it took a push in, or has lost
+// the copy (both done here on its disk). Each leaves, told what works, and the one behind them goes in. What they are told does work.
+func TestOneWhoseCommitTheForgeHasntTakenInDoesntHoldTheOthers(t *testing.T) {
+	x := newFx(t)
+	began := time.Now()
+	x.q.Now = func() time.Time { return began.Add(20 * time.Since(began)) } // its minute is three seconds
+	g := x.tree()
+	copyOf := func(n int64) string {
+		at, _, _ := strings.Cut(g.git("ls-remote", "origin", fmt.Sprintf("refs/pull/%d/head", n)), "\t")
+		return at
+	}
+	push := func(branch string) {
+		t.Helper()
+		g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/"+branch)
+	}
+	// another commits what leaves the diff as it was: with another diff the forge has the approval stale at once, and it stays out.
+	another := func() string {
+		g.git("commit", "-q", "--allow-empty", "-m", "nothing more")
+		return g.git("rev-parse", "HEAD")
+	}
+
+	g.git("checkout", "-qb", "closed", "origin/main")
+	g.write("c", "c\n")
+	closed, had := g.propose("closed"), g.git("rev-parse", "HEAD")
+	x.state(closed, "closed")
+	head := another()
+	push("closed")
+	push("carrier") // brings the commit into the repository, without which nobody can approve it
+	var c struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:carrier", "base": "main", "title": "carrier"}, &c)
+	x.pushed(c.Number)
+	time.Sleep(2 * time.Second) // opened again before the forge has worked through the push, it would take the commit up
+	x.state(closed, "open")
+	x.review("aae-review", closed, "APPROVED", head, "ok")
+	x.schedule(closed)
+
+	g.git("checkout", "-qb", "failed", "origin/main")
+	g.write("f", "f\n")
+	failed, before := g.propose("failed"), g.git("rev-parse", "HEAD")
+	another()
+	push("failed")
+	x.pushed(failed)
+	x.approve(failed)
+	x.schedule(failed)
+	x.onDisk(fmt.Sprintf("refs/pull/%d/head", failed), before)
+
+	lost := x.pr("lost", map[string]string{"l": "l\n"}, true)
+	x.onDisk("-d", fmt.Sprintf("refs/pull/%d/head", lost))
+	honest := x.pr("honest", map[string]string{"h": "h\n"}, true)
+
+	x.q.Tick(context.Background())
+	for _, n := range []int64{closed, failed, lost, honest} {
+		if _, in := x.entry(n); !in {
+			t.Fatalf("#%d isn't in the queue: this shows nothing", n)
+		}
+	}
+	x.until("#honest merged", func() bool { return x.pull(honest).Merged })
+	if copyOf(closed) != had || copyOf(failed) != before || copyOf(lost) != "" {
+		t.Fatalf("the forge's own copies are at %q, %q and %q: this shows nothing", copyOf(closed), copyOf(failed), copyOf(lost))
+	}
+	for n, says := range map[int64][]string{
+		closed: {"is still at " + short(had), "No push mends that here", "open another pull request from it"},
+		failed: {"is still at " + short(before), "make an empty commit", "and push"},
+		lost:   {"isn't there", "make an empty commit", "and push"},
+	} {
+		x.until(fmt.Sprintf("#%d is told", n), func() bool { return x.queueStatus(n) == "failure" })
+		gone, _ := x.gone(n)
+		for _, w := range append(says, "**Left the merge queue: the forge hasn't taken in its newest commit.**", "Its newest commit is "+short(x.pull(n).Head)) {
+			if c := x.comments(n); gone.Result != "failed" || x.pull(n).Merged || strings.Count(c, w) != 1 {
+				t.Fatalf("#%d: %+v; not once %q: %s", n, gone, w, c)
+			}
+		}
+	}
+
+	g.git("checkout", "-q", "failed")
+	another()
+	push("failed")
+	x.pushed(failed)
+	x.approve(failed)
+	x.again(failed)
+	x.push(lost, "lost", "more", "m\n")
+	x.approve(lost)
+	x.again(lost)
+	g.git("checkout", "-q", "closed")
+	x.state(closed, "closed")
+	x.state(c.Number, "closed")
+	other := g.propose("closed")
+	x.schedule(other)
+	x.until("what they were told works", func() bool { return x.pull(failed).Merged && x.pull(lost).Merged && x.pull(other).Merged })
+}
+
+// One that the forge takes in a little later keeps its place, and goes in.
+func TestOneWhoseCommitTheForgeTakesInLateGoesIn(t *testing.T) {
+	x := newFx(t)
+	n := x.pr("late", map[string]string{"l": "l\n"}, true)
+	ref, head := fmt.Sprintf("refs/pull/%d/head", n), x.pull(n).Head
+	x.onDisk("-d", ref)
+	x.q.Tick(context.Background())
+	if e, _ := x.entry(n); e.Untaken.IsZero() || e.Trial != "" {
+		t.Fatalf("it wasn't waited for: this shows nothing: %+v", e)
+	}
+	x.onDisk(ref, head)
+	x.q.Tick(context.Background())
+	if e, _ := x.entry(n); !e.Untaken.IsZero() || e.Trial == "" {
+		t.Fatalf("taken in, it has no trial: %+v", e)
+	}
+	x.until("#late merged", func() bool { return x.pull(n).Merged })
 }
 
 // One closed and opened again as it was, as AAE has a check run again, keeps the approval from before, also where its giver has given

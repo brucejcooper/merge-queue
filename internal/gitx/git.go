@@ -54,14 +54,15 @@ func (g *Git) init(ctx context.Context) error {
 	return err
 }
 
-// Fetch brings the branch and the named pull requests' heads.
+// Fetch brings the branch and the named pull requests' heads. One that the forge has no head of is passed over (a pattern
+// that matches nothing is no error to git): asked for by name it would fail the whole fetch, for ever.
 func (g *Git) Fetch(ctx context.Context, branch string, pulls ...int64) error {
 	if err := g.init(ctx); err != nil {
 		return err
 	}
 	args := []string{"fetch", "-q", "--no-tags", "--force", g.Base, "+refs/heads/" + branch + ":refs/mq/base/" + branch}
 	for _, n := range pulls {
-		args = append(args, fmt.Sprintf("+refs/pull/%d/head:refs/mq/pr/%d", n, n))
+		args = append(args, fmt.Sprintf("+refs/pull/%d/head*:refs/mq/pr/%d*", n, n))
 	}
 	_, err := g.run(ctx, nil, args...)
 	return err
