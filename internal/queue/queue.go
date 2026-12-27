@@ -612,16 +612,19 @@ func (q *Queue) stands(ctx context.Context, e Entry, p forge.Pull) (string, erro
 	return "", nil
 }
 
-// stopped: what stops one that was let go and that the forge hasn't merged yet, or "": a request for changes, or that
-// an approval it needed of one person is taken back, which the forge doesn't look at.
+// stopped: what stops one that was let go and that the forge hasn't merged yet, or "": a request for changes, that its
+// approval is taken back, with which the forge won't merge it any more, or one it needed of one person, which the forge
+// doesn't look at.
 func (q *Queue) stopped(ctx context.Context, e Entry) (string, error) {
 	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
 	if err != nil {
 		return "", err
 	}
 	why := ""
-	if _, against := q.C.weigh(rs, e.Head); len(against) > 0 {
+	if approved, against := q.C.weigh(rs, e.Head); len(against) > 0 {
 		why = holds(against)
+	} else if !approved {
+		why = "its approval is no longer there"
 	} else if i := slices.IndexFunc(e.LetBy, func(by string) bool { return !approves(rs, by, e.Head) }); i >= 0 {
 		why = "it changes what only " + e.LetBy[i] + " lets in, and their approval is no longer there"
 	} else {

@@ -194,6 +194,10 @@ that left, with why.
   A request is settled by a newer commit, approved after it, or by its giver's approval, or by its
   dismissal. Whose it is is said on the pull request, by a comment and the status `failure`, once each time the merge
   is asked for. The pull request joins by itself when the request is lifted; one that was stopped is asked for again.
+  **An approval counts here while the forge counts it** (`official`; 2026-12-27, AAE's t-4674). Asking its giver for their review again
+  takes it back there, and nothing else tells of it: not dismissed, not stale. The queue went on counting it, so one so taken back kept its
+  place, was checked and let go, and the forge refused it until its time to merge ran out (15 minutes, everything behind it waiting). Now it leaves, from
+  its place or let go. AAE takes back its reviewer's approval so when a person has said something since.
   Where a protection does block on them, `block_on_rejected_reviews` in the queue's configuration says so, since the
   queue's account can't read it (403; `GET /branches/<branch>` leaves it out). Then every request the forge
   counts (`official`) holds, and no check is spent. If the two disagree, one that passed isn't merged,
