@@ -235,50 +235,84 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 	return on, by, at, nil
 }
 
-// Shown is from when to when the timeline vouches that whoever was shown a pull request with this commit as its newest was
-// shown the diff of this commit, against the branch it merges into: from the first push that named it (opening is a push too) to
-// the closing after its last push. To is zero where there is none; from is zero where the timeline vouches for nothing. Gap says
-// that it was closed or pointed at another branch at some time: then no later push has the timeline vouch for it again.
+// Shown is what the timeline vouches for of what a pull request showed, with one commit as its newest.
+type Shown struct {
+	// From is when a push first named the commit (opening is a push too): from then on, whoever was shown the pull request was
+	// shown the diff of this commit against the branch it merges into. Zero: the timeline doesn't vouch for that.
+	From time.Time
+	// Gap: it was closed, or pointed at another branch, at some time. Then no later push has the timeline vouch for it again.
+	Gap bool
+	// Saw are those who approved the commit while the timeline vouched for its diff, and didn't take that back, by their name in small letters.
+	Saw map[string]bool
+}
+
+// Shown reads that from the timeline. rs are the pull request's reviews, read before it.
 //
-// A push while it is closed isn't noted: the commit is its newest once it is open again, while the forge may show the diff
-// of the one before; and closed and opened once more, the forge may take the commit up, which isn't noted either. Pointed at another
-// branch, its diff was another. The approvals stand through all of it. And whoever was shown that may send their approval much
-// later, after a push that is noted: so a closing before the last push leaves nothing that can be told.
-func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string) (from, to time.Time, gap bool, err error) {
+// The timeline stops vouching at a closing. A push while it is closed isn't noted: the commit is its newest once it is open again, while the
+// forge may show the diff of the one before; and closed and opened once more, the forge may take the commit up, which isn't
+// noted either. Pointed at another branch, its diff was another. The approvals stand through all of it. And whoever was shown that
+// may send their approval much later, after a push that is noted: so a closing before the last push leaves nothing that can be told.
+//
+// Of reviews it goes by the timeline's order too, not by their own times: a draft is dated when it was begun, and each review of
+// its giver's touches all their dismissed ones.
+func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string, rs []Review) (Shown, error) {
 	var evs []struct {
 		Type    string    `json:"type"`
 		Body    string    `json:"body"`
+		Review  int64     `json:"review_id"`
 		Created time.Time `json:"created_at"`
 	}
 	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
-		return from, to, false, err
+		return Shown{}, err
 	}
+	of, sent := map[int64]Review{}, map[int64]int{}
+	for _, r := range rs {
+		of[r.ID] = r
+	}
+	for i, e := range evs {
+		if e.Type == "review" {
+			sent[e.Review] = i // its last entry: one written as a draft has one from when it was begun, too
+		}
+	}
+	s := Shown{Saw: map[string]bool{}}
 	newest, vouches := "", true
-	for _, e := range evs { // oldest first
+	for i, e := range evs { // oldest first
+		r, known := of[e.Review]
+		who := strings.ToLower(r.User)
 		switch e.Type {
 		case "change_target_branch":
-			gap, vouches = true, false
+			s.Gap, vouches = true, false
 		case "close":
-			if to.IsZero() {
-				gap, to = true, e.Created
-			}
+			s.Gap = true
 		case "pull_push":
-			vouches = vouches && !gap
+			vouches = vouches && !s.Gap
 			var push struct {
 				Commits []string `json:"commit_ids"` // oldest first; of a forced one, what was and what is
 			}
 			if newest = ""; json.Unmarshal([]byte(e.Body), &push) == nil && len(push.Commits) > 0 {
 				newest = push.Commits[len(push.Commits)-1]
 			}
-			if from.IsZero() && slices.Contains(push.Commits, commit) {
-				from = e.Created
+			if s.From.IsZero() && slices.Contains(push.Commits, commit) {
+				s.From = e.Created
+			}
+		case "review":
+			switch {
+			case !known || sent[e.Review] != i: // a comment, or as it was begun
+			case !r.Approves:
+				delete(s.Saw, who)
+			case r.Commit == commit && !s.From.IsZero() && !s.Gap:
+				s.Saw[who] = true
+			}
+		case "dismiss_review": // by hand, or by a push; not by its giver's next review
+			if known {
+				delete(s.Saw, who)
 			}
 		}
 	}
 	if !vouches || newest != commit {
-		return time.Time{}, time.Time{}, gap, nil
+		return Shown{Gap: s.Gap}, nil
 	}
-	return from, to, gap, nil
+	return s, nil
 }
 
 // Review is a verdict on a pull request: an approval, or a request for changes.
@@ -287,15 +321,14 @@ type Review struct {
 	User     string
 	Approves bool // else it asks for changes
 	Commit   string
-	At       time.Time // when it was given; of an approval written as a draft, when that was begun
-	Sent     time.Time // when it was sent, or the latest that can have been
+	At       time.Time // when it was given
 	Stale    bool      // the branch was pushed to since
 	Official bool      // the forge counts it, in the branch's protection
-	Gone     bool      // an approval that was dismissed: by a push, or by its giver's next review
+	Gone     bool      // it was dismissed: an approval by a push, any by its giver's next review or by hand
 }
 
-// Reviews are a pull request's verdicts, in the order they were begun: not a comment, a draft, or a
-// request for changes that is dismissed. A push dismisses approvals (where the protection says so),
+// Reviews are a pull request's verdicts, in the order they were begun, dismissed ones too: not a comment, or a
+// draft. A push dismisses approvals (where the protection says so),
 // never a request for changes: that one is only marked stale, and stays official until its giver
 // reviews again or it is dismissed (Forgejo 15, models/issues/review.go).
 //
@@ -316,7 +349,6 @@ func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, 
 			Stale     bool      `json:"stale"`
 			Official  bool      `json:"official"`
 			Dismissed bool      `json:"dismissed"`
-			Lines     int       `json:"comments_count"`
 		}
 		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=50&page=%d", esc(repo), n, page), nil, &rs); err != nil {
 			return nil, err
@@ -325,17 +357,17 @@ func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, 
 			return out, nil
 		}
 		for _, r := range rs {
-			v := Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.Begun, Sent: r.Begun, Stale: r.Stale, Official: r.Official, Gone: r.Dismissed}
-			// submitted_at is when the review was begun, for one written as a draft its first line comment: sending it moves
-			// updated_at alone (and no push or later comment does). A dismissal moves that too. One without line comments was never a draft.
-			if r.Updated.After(r.Begun) && (!r.Dismissed || r.Lines > 0) {
-				v.Sent = r.Updated
-			}
+			v := Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.Begun, Stale: r.Stale, Official: r.Official, Gone: r.Dismissed}
 			if !v.Approves {
-				if r.State != "REQUEST_CHANGES" || r.Dismissed {
+				if r.State != "REQUEST_CHANGES" {
 					continue
 				}
-				v.At = v.Sent
+				// submitted_at is when the review was begun, for one written as a draft its first line
+				// comment: sending it moves updated_at alone (and no push or later comment does). An
+				// approval's isn't used: its dismissal moves it too.
+				if r.Updated.After(v.At) && !r.Dismissed {
+					v.At = r.Updated
+				}
 			}
 			out = append(out, v)
 		}

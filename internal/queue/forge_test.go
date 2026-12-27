@@ -1252,12 +1252,14 @@ func approvedOnAnother(t *testing.T, how string) {
 
 // One closed and opened again as it was, as AAE has a check run again, keeps the approval from before, also where its giver has given
 // another since. One sent only after that doesn't count: what the forge showed by then isn't noted. Nor where it was begun before
-// that, as a draft, which is all that the forge tells of one that its giver's next has taken the place of.
+// that, as a draft; nor where its giver had taken back what they said before it.
 func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 	x := newFx(t)
 	reviews := func(n int64) string { return fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n) }
 	keeps := x.pr("keeps", map[string]string{"a": "a\n"}, false)
 	late, draft, again := x.pr("late", map[string]string{"b": "b\n"}, false), x.pr("draft", map[string]string{"c": "c\n"}, false), x.pr("again", map[string]string{"d": "d\n"}, false)
+	back := x.pr("back", map[string]string{"e": "e\n"}, false)
+	x.review("aae-review", back, "REQUEST_CHANGES", "", "not like this")
 	begun := map[int64]int64{}
 	for n, file := range map[int64]string{late: "", draft: "c", again: "d"} {
 		rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
@@ -1274,7 +1276,7 @@ func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 		}
 	}
 	time.Sleep(1100 * time.Millisecond)
-	for _, n := range []int64{keeps, late, draft, again} {
+	for _, n := range []int64{keeps, late, draft, again, back} {
 		x.state(n, "closed")
 		x.state(n, "open")
 		if id := begun[n]; id != 0 {
@@ -1285,7 +1287,7 @@ func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 		}
 		x.schedule(n)
 	}
-	for _, n := range []int64{late, draft, again} {
+	for _, n := range []int64{late, draft, again, back} {
 		x.sent(n)
 		if c := x.comments(n); !strings.Contains(c, "aae-review approved its newest commit after it had been closed and opened again") || !strings.Contains(c, "open another pull request from it") {
 			t.Fatalf("#%d: %s", n, c)

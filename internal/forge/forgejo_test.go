@@ -3,11 +3,12 @@ package forge
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Forgejo 15 lists a repository's whole history of runs when a request names no page, whatever its
@@ -171,7 +172,8 @@ func TestExcerptKeepsTheReasonLastAndTheCompilers(t *testing.T) {
 	}
 }
 
-// The timeline vouches for its newest commit where it was never closed before the last push, nor pointed at another branch, and until it is closed.
+// The timeline vouches for its newest commit where it was never closed before the last push, nor pointed at another branch; and for
+// those who approved it before it was closed, and didn't take that back.
 func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 	at := func(hour int, what, body string) string {
 		return fmt.Sprintf(`{"type":%q,"body":%q,"created_at":"2026-12-20T%02d:00:00+08:00"}`, what, body, hour+8)
@@ -179,38 +181,55 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 	push := func(hour int, commits ...string) string {
 		return at(hour, "pull_push", `{"is_force_push":false,"commit_ids":["`+strings.Join(commits, `","`)+`"]}`)
 	}
-	shut := func(hour int) string { return at(hour, "close", "") + "," + at(hour, "reopen", "") }
+	shut := at(3, "close", "") + "," + at(3, "reopen", "")
+	sent := func(id int64) string {
+		return fmt.Sprintf(`{"type":"review","review_id":%d,"created_at":"2026-12-20T12:00:00+08:00"}`, id)
+	}
+	dismissed := func(id int64) string { return strings.Replace(sent(id), "review", "dismiss_review", 1) }
+	rs := []Review{ // 9 is a comment, which isn't among them
+		{ID: 1, User: "Ann", Approves: true, Commit: "h", Gone: true}, {ID: 2, User: "ann", Commit: "h", Gone: true}, {ID: 3, User: "ann", Approves: true, Commit: "h"},
+		{ID: 4, User: "ann", Approves: true, Commit: "a", Gone: true}, {ID: 5, User: "bob", Commit: "h", Gone: true}, {ID: 6, User: "bob", Approves: true, Commit: "h"},
+	}
 	for name, c := range map[string]struct {
 		timeline []string
-		from, to int // 0: not told
+		from     int // 0: not told
 		gap      bool
+		saw      string
 	}{
-		"opened with it":                      {[]string{push(1, "a", "h")}, 1, 0, false},
-		"pushed later":                        {[]string{push(1, "a"), push(2, "b", "h")}, 2, 0, false},
-		"a push on top":                       {[]string{push(1, "h", "a")}, 0, 0, false},
-		"replaced":                            {[]string{push(1, "h"), push(2, "h", "twin")}, 0, 0, false},
-		"replaced and brought back":           {[]string{push(1, "h"), push(2, "h", "twin"), push(3, "twin", "h")}, 1, 0, false},
-		"closed and opened again":             {[]string{push(1, "h"), shut(2), shut(4)}, 1, 2, true},
-		"came while closed":                   {[]string{push(1, "a"), shut(2)}, 0, 0, true},
-		"pushed after a closing":              {[]string{push(1, "a"), shut(2), push(4, "h")}, 0, 0, true},
-		"closed, replaced and brought back":   {[]string{push(1, "h"), shut(2), push(3, "h", "twin"), push(4, "twin", "h")}, 0, 0, true},
-		"pointed at another branch":           {[]string{push(1, "h"), at(2, "change_target_branch", "")}, 0, 0, true},
-		"pushed after it was":                 {[]string{push(1, "a"), at(2, "change_target_branch", ""), push(3, "h")}, 0, 0, true},
-		"in a comment's words":                {[]string{push(1, "a"), at(2, "comment", `{"commit_ids":["h"]}`)}, 0, 0, false},
-		"a push of which nothing can be read": {[]string{push(1, "h"), at(2, "pull_push", "")}, 0, 0, false},
+		"opened with it":                      {[]string{push(1, "a", "h"), sent(6)}, 1, false, "bob"},
+		"pushed later":                        {[]string{push(1, "a"), sent(4), push(2, "b", "h"), sent(6)}, 2, false, "bob"},
+		"a push on top":                       {[]string{push(1, "h", "a"), sent(3)}, 0, false, ""},
+		"replaced":                            {[]string{push(1, "h"), sent(3), push(2, "h", "twin")}, 0, false, ""},
+		"replaced and brought back":           {[]string{push(1, "h"), sent(1), push(2, "h", "twin"), dismissed(1), push(3, "twin", "h"), sent(3)}, 1, false, "ann"},
+		"brought back, not approved again":    {[]string{push(1, "h"), sent(1), push(2, "h", "twin"), dismissed(1), push(3, "twin", "h")}, 1, false, ""},
+		"closed and opened again":             {[]string{push(1, "h"), sent(1), shut, shut, sent(3), sent(6)}, 1, true, "ann"},
+		"approved, taken back, and again":     {[]string{push(1, "h"), sent(1), sent(2), shut, sent(3)}, 1, true, ""},
+		"taken back after the closing":        {[]string{push(1, "h"), sent(1), shut, sent(2), sent(3)}, 1, true, ""},
+		"changes asked for first":             {[]string{push(1, "h"), sent(5), sent(6), shut}, 1, true, "bob"},
+		"another's request takes none back":   {[]string{push(1, "h"), sent(1), sent(5), shut, sent(3)}, 1, true, "ann"},
+		"dismissed by hand, and again":        {[]string{push(1, "h"), sent(1), dismissed(1), shut, sent(3)}, 1, true, ""},
+		"a comment takes none back":           {[]string{push(1, "h"), sent(1), sent(9), shut, sent(3)}, 1, true, "ann"},
+		"begun as a draft, sent after":        {[]string{push(1, "h"), sent(3), shut, sent(3)}, 1, true, ""},
+		"begun as a draft, sent before":       {[]string{push(1, "h"), sent(3), sent(3), shut}, 1, true, "ann"},
+		"of the commit before":                {[]string{push(1, "a"), push(2, "h"), sent(4), shut}, 2, true, ""},
+		"came while closed":                   {[]string{push(1, "a"), shut, sent(3)}, 0, true, ""},
+		"pushed after a closing":              {[]string{push(1, "a"), shut, push(4, "h"), sent(3)}, 0, true, ""},
+		"closed, replaced and brought back":   {[]string{push(1, "h"), sent(1), shut, push(3, "h", "twin"), push(4, "twin", "h")}, 0, true, ""},
+		"pointed at another branch":           {[]string{push(1, "h"), sent(3), at(2, "change_target_branch", "")}, 0, true, ""},
+		"pushed after it was":                 {[]string{push(1, "a"), at(2, "change_target_branch", ""), push(3, "h"), sent(3)}, 0, true, ""},
+		"in a comment's words":                {[]string{push(1, "a"), at(2, "comment", `{"commit_ids":["h"]}`)}, 0, false, ""},
+		"a push of which nothing can be read": {[]string{push(1, "h"), at(2, "pull_push", "")}, 0, false, ""},
 	} {
 		f := &Forgejo{Token: "tk", URL: server(t, map[string]string{"/api/v1/repos/o/r/issues/7/timeline": "[" + strings.Join(c.timeline, ",") + "]"}).URL}
-		from, to, gap, err := f.Shown(context.Background(), "o/r", 7, "h")
-		hour := func(at time.Time) int {
-			if at.IsZero() {
-				return 0
-			}
-			return at.UTC().Hour()
+		s, err := f.Shown(context.Background(), "o/r", 7, "h", rs)
+		hour := 0
+		if !s.From.IsZero() {
+			hour = s.From.UTC().Hour()
 		}
-		if err != nil || hour(from) != c.from || hour(to) != c.to || gap != c.gap {
-			t.Errorf("%s: %v %v %v %v", name, from, to, gap, err)
+		if saw := strings.Join(slices.Sorted(maps.Keys(s.Saw)), " "); err != nil || hour != c.from || s.Gap != c.gap || saw != c.saw {
+			t.Errorf("%s: %+v %v", name, s, err)
 		}
-		if _, _, _, err := f.Shown(context.Background(), "o/r", 8, "h"); err == nil {
+		if _, err := f.Shown(context.Background(), "o/r", 8, "h", rs); err == nil {
 			t.Error("a timeline that can't be read")
 		}
 	}

@@ -236,7 +236,7 @@ that left, with why.
   is now that change's commit, and the merge puts back what was there before it, with no conflict, no new commit, and the approval still standing. On purpose or by accident, and in the queue between two
   that are in it at once. So as the first is let go, beside D12 (`asShown`):
   1. **The diff that each approver was shown is known,** by the forge's timeline (`Forgejo.Shown`). The last push noted there (`pull_push`) brought the head; the pull request wasn't closed before that push, nor ever pointed at another branch; and whoever's approval of the head
-     stands approved it before it was closed after that, if it was. Out of this the two can part with nothing noted, and the approval stands: a commit pushed while it is closed is its head once it is open again, and the forge may still show the diff of the one before; closed and opened
+     stands approved it before it was closed after that, if it was, and didn't take that back. Out of this the two can part with nothing noted, and the approval stands: a commit pushed while it is closed is its head once it is open again, and the forge may still show the diff of the one before; closed and opened
      once more, the forge may take that commit up, and say nothing. Pointed at another branch (`change_target_branch`), its diff was another. A noted push afterwards mends none of it, since whoever was shown the other diff may send their approval after that push.
      So such a one is told to be closed for good, and another opened. Nothing is guessed from single events: what isn't vouched for doesn't count.
   2. **And the merge is made from where that diff was measured:** the head and the branch as it is have one merge base, by who is whose parent; the branch itself has stood there (on its line of first parents), so it didn't come in with another change; and it is dated 10 seconds or more before the head was first named by a push.
@@ -244,7 +244,7 @@ that left, with why.
 
   Else it leaves, and is told what to do: merge the branch in, or push an empty commit where there is nothing to merge, after which its diff says it all; or, where the record has a gap, open another pull request.
   *Closed and opened again as it was,* as AAE has a check run again, it keeps the approvals from before, also where their giver has given another since (AAE's judge posts as its reviewer).
-  One written as a draft counts from when it was sent, not from when it was begun; where its giver's next has taken its place that isn't known any more, and one with line comments, which alone can have been a draft, counts from when that was.
+  An approval is taken back by its giver's request for changes, or as it is dismissed by hand or by a push. The timeline's order says all of it, and the reviews' own times don't: a draft has the time it was begun, and each review of its giver's touches the times of all that were dismissed.
   *Why a date:* the forge's merge commit holds nothing secret, so whoever guesses its second can make the same one beforehand and take that in; but it carries that second. *Why 10 s:* the forge had each of 829 merges
   on the branch within 5 s of its date, and of 1,000 honest pull requests the quickest came 12 s after the merge that it had taken in. A minute would have sent 29 of them back.
   *Asked of the branch, not of the trial,* whose first parent is a merge of the queue's own that the branch never gets: by the time one is let go, all those ahead are in the branch as the forge merged them.
@@ -267,6 +267,7 @@ that left, with why.
   `commit_sha` in `GET /actions/runs` is the pull request's head: for a check pull request, the
   trial.
 - Each push to a pull request, its opening too, is a `pull_push` in the timeline, whose `body` is JSON with `commit_ids`, the newest last (of a forced one, what was and what is). Of the last 999 merges, the last push named the merged commit so in each. A push while it is closed is none, nor is what the forge takes up as it is opened again.
+- Each review is a `review` there as it is sent, with its `review_id`; one written as a draft has another from when it was begun (all 570 of 192 pull requests looked at had theirs). A dismissal by hand or by a push is a `dismiss_review`; one by its giver's next review isn't noted.
 - A pull request's reviews come by pages of 50, from which the forge then leaves out other people's
   unsent drafts: a short page isn't the last, so they are read until a page is empty.
 - The timeline needs a token with `read:issue`. It is read whole, with no page asked for. Asked
