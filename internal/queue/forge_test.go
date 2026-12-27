@@ -1028,16 +1028,22 @@ func (x *fx) key() string {
 	return string(b)
 }
 
-// sentBack: it left, as its merge may not be what was shown, and is told what to do.
+// sentBack: it left, and main has kept the newer key.
 func (x *fx) sentBack(n int64) {
+	x.t.Helper()
+	x.sent(n)
+	if x.key() != "NEW\n" {
+		x.t.Fatalf("main has %q", x.key())
+	}
+}
+
+// sent: it left, as its merge may not be what was shown, and is told what to do.
+func (x *fx) sent(n int64) {
 	x.t.Helper()
 	x.until(fmt.Sprintf("#%d gone", n), func() bool { _, ok := x.gone(n); return ok })
 	if g, _ := x.gone(n); g.Result != "failed" || !strings.Contains(g.Why, "may not be what was shown") || x.pull(n).Merged || x.queueStatus(n) != "failure" ||
 		!strings.Contains(x.comments(n), "Merge main into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against main") {
 		x.t.Fatalf("%+v; comments: %s", g, x.comments(n))
-	}
-	if x.key() != "NEW\n" {
-		x.t.Fatalf("main has %q", x.key())
 	}
 }
 
@@ -1137,21 +1143,22 @@ func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
 	x.pushed(p.Number)
 	x.schedule(p.Number)
 	x.sentBack(p.Number)
-	if c := x.comments(p.Number); !strings.Contains(c, "before it was pointed at main") {
+	if c := x.comments(p.Number); !strings.Contains(c, "or it was pointed at main only after that") {
 		t.Fatal(c)
 	}
 }
 
 // One was approved when its newest commit had come while it was closed, while the forge may still show the diff of the one before.
-// The commit is then replaced and brought back, which has the forge name it at last, its approvals standing.
-// So it is with one that the forge had noted before, replaced by an honest one, and brought back while it was closed.
-func TestOneApprovedBeforeItsCommitWasNotedIsSentBack(t *testing.T) {
-	for name, before := range map[string]bool{"new": false, "brought back": true} {
-		t.Run(name, func(t *testing.T) { approvedUnnoted(t, before) })
+// The commit is then brought to the forge's own copy, its approvals standing: replaced and brought back, which the forge notes; so
+// also one that was noted before, replaced by an honest one and brought back while it was closed; or, of that one, with nothing noted,
+// by a branch deleted and made again.
+func TestOneApprovedOnAnotherCommitsDiffIsSentBack(t *testing.T) {
+	for _, how := range []string{"new", "brought back", "made again"} {
+		t.Run(how, func(t *testing.T) { approvedOnAnother(t, how) })
 	}
 }
 
-func approvedUnnoted(t *testing.T, before bool) {
+func approvedOnAnother(t *testing.T, how string) {
 	x := newFx(t)
 	g := x.tree()
 	old, err := os.ReadFile(g.dir + "/README.md")
@@ -1189,7 +1196,7 @@ func approvedUnnoted(t *testing.T, before bool) {
 	}
 	g.write("README.md", string(old))
 	hidden, already := g.git("rev-parse", "HEAD"), 0
-	if before {
+	if how != "new" {
 		push(hidden)
 		noted(hidden, 1)
 		push(honest)
@@ -1212,21 +1219,55 @@ func approvedUnnoted(t *testing.T, before bool) {
 	}
 	x.review("aae-review", n, "APPROVED", hidden, "ok")
 	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
-	g.git("commit", "-q", "--amend", "-m", "its twin")
-	push("HEAD")
-	noted(hidden, already+1)
-	push(hidden)
-	noted(hidden, already+2)
+	if how == "made again" {
+		push("")
+		x.until("closed with its branch", func() bool { return x.pull(n).State == "closed" })
+		push(hidden)
+		x.state(n, "open")
+		x.until("the forge has it in its own copy", func() bool { return len(x.shows(n)) == 2 })
+		noted(hidden, already)
+	} else {
+		g.git("commit", "-q", "--amend", "-m", "its twin")
+		push("HEAD")
+		noted(hidden, already+1)
+		push(hidden)
+		noted(hidden, already+2)
+	}
 	x.until("it is its head again", func() bool { return x.pull(n).Head == hidden })
 	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
 	if ok, _ := x.q.C.weigh(rs, hidden); err != nil || !ok {
-		x.approve(n) // where the forge took that one back, a guard's of the same time may stand all the same
+		t.Fatalf("its approval doesn't stand, so this shows nothing: %+v %v", rs, err)
 	}
 	x.schedule(n)
 	x.sentBack(n)
-	if c := x.comments(n); !strings.Contains(c, "approved before the last push that the forge noted") {
+	why := "aae-review approved its newest commit when it had been closed and opened again"
+	if how == "made again" {
+		why = "The last push that the forge noted didn't bring its newest commit"
+	}
+	if c := x.comments(n); !strings.Contains(c, why) {
 		t.Fatal(c)
 	}
+}
+
+// One closed and opened again as it was, as AAE has a check run again, keeps the approval from before, also where its giver has given
+// another since. One given only after that doesn't count: what the forge showed by then isn't noted.
+func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
+	x := newFx(t)
+	keeps, late := x.pr("keeps", map[string]string{"a": "a\n"}, false), x.pr("late", map[string]string{"b": "b\n"}, false)
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, late)
+	if err != nil || len(rs) != 1 {
+		t.Fatal(rs, err)
+	}
+	x.raw("bruce", "DELETE", fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", x.repo, late, rs[0].ID), nil, nil)
+	time.Sleep(1100 * time.Millisecond)
+	for _, n := range []int64{keeps, late} {
+		x.state(n, "closed")
+		x.state(n, "open")
+		x.approve(n)
+		x.schedule(n)
+	}
+	x.sent(late)
+	x.until("#keeps merged", func() bool { return x.pull(keeps).Merged })
 }
 
 // One whose newest commit came sooner after the commit it starts from than can be told apart is sent back too.

@@ -61,17 +61,19 @@ func approves(rs []forge.Review, who, head string) bool {
 	return r.Approves && r.Commit == head && !r.Stale
 }
 
-// asShown: the merge of the first does what the pull request's diff showed whoever approved it. It does where the branch
-// already stood, when the approved commit came, at the commit that git now merges the two from: every diff since was
-// from there too. Else that commit may have come in with another change, which this one had and undid before; the
-// diff was from further back and couldn't say so, and the merge would undo it in the branch (docs/design.md, D13).
+// asShown: the merge of the first does what the pull request's diff showed whoever approved it (docs/design.md, D13). It does where
+//   - each of them approved it while the forge's timeline vouches that the diff shown was this commit's, against this branch; and
+//   - the branch already stood, when that began, at the commit that git now merges the two from: that diff was from there too.
+//     Else that commit may have come in with another change, which this one had and undid before; the diff was from
+//     further back and couldn't say so, and the merge would undo it in the branch.
+//
 // Asked of the branch itself, not of the trial: the trials' own merges of those ahead aren't the ones it got.
 func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	base, at, err := q.G.Parted(ctx, q.s.Main, e.Head)
 	if err != nil {
 		return false, err
 	}
-	came, last, err := q.F.Came(ctx, q.C.Repo, e.Number, e.Head)
+	from, to, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head)
 	if err != nil {
 		return false, err
 	}
@@ -79,27 +81,37 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// Given before the last push that the forge noted, by whomever: it may have been given on the diff of another commit (Came).
-	early := slices.ContainsFunc(rs, func(r forge.Review) bool { return r.Approves && !r.Gone && r.Commit == e.Head && r.At.Before(last) })
-	if base != "" && !came.IsZero() && !early && !at.Add(q.C.margin()).After(came) {
-		return true, nil
-	}
-	b := q.C.Branch
+	b, blind := q.C.Branch, unseen(rs, e.Head, from, to)
 	var why string
 	switch {
 	case base == "":
 		why = fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
-	case came.IsZero():
-		why = fmt.Sprintf("Its newest commit came while it was closed, or before it was pointed at %s.", b)
-	case early:
-		why = "Its newest commit was approved before the last push that the forge noted, as one that came while it was closed can be: the forge may then have shown the diff of another commit."
-	default:
+	case from.IsZero():
+		why = fmt.Sprintf("The last push that the forge noted didn't bring its newest commit, which came while it was closed; or it was pointed at %s only after that.", b)
+	case len(blind) > 0:
+		why = fmt.Sprintf("%s approved its newest commit when it had been closed and opened again since that came, or before the forge noted it. The forge doesn't say which commit's diff it showed then.", strings.Join(blind, " and "))
+	case at.Add(q.C.margin()).After(from):
 		why = fmt.Sprintf("Git merges it from %s, where %s was only from %s on, and its newest commit had come here by then, or within %s.", short(base), b, at.UTC().Format(time.RFC3339), q.C.margin())
+	default:
+		return true, nil
 	}
 	q.fail(ctx, 0, "failed", "what its merge does may not be what was shown when it was approved",
-		fmt.Sprintf("%s So the diff that was approved may have been measured from somewhere else. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. "+
+		fmt.Sprintf("%s So another diff may have been approved than what the merge does. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. "+
 			"Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", why, b, b, b))
 	return false, nil
+}
+
+// unseen are those whose approval of the head stands and who never approved it from from to to. That they did counts also
+// where their next approval took its place: AAE's judge posts as its reviewer.
+func unseen(rs []forge.Review, head string, from, to time.Time) (who []string) {
+	for _, r := range rs {
+		if r.Approves && !r.Gone && r.Commit == head && !slices.ContainsFunc(rs, func(o forge.Review) bool {
+			return o.Approves && o.Commit == head && strings.EqualFold(o.User, r.User) && !o.At.Before(from) && (to.IsZero() || o.At.Before(to))
+		}) {
+			who = append(who, r.User)
+		}
+	}
+	return who
 }
 
 // guarded: the first, passed, may be let go for all that Guards says. What it changes at their paths is read from its

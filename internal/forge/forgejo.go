@@ -235,41 +235,41 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 	return on, by, at, nil
 }
 
-// Came is when a commit first came to a pull request, and when the last push to it was, by the forge's own clock: opening
-// one is a push too. The first is zero where its timeline doesn't show that every diff of the commit was against the branch
-// it merges into: no push of it is named, or the pull request was pointed at another branch since. The forge keeps an
-// approval through that, and may bring one back when the same commit is pushed again, so no later push of it counts either.
+// Shown is from when to when the timeline vouches that the diff the forge shows of a pull request is that of this commit
+// against the branch it merges into; to is zero while it still does. From is when its last push was noted, if that is the
+// one that brought the commit (opening is a push too), and to is when it was closed after that. Else from is zero.
 //
-// A push while it is closed isn't named. The commit is its head once it is open again, and the forge may still show the
-// diff of the one before, until another push. So what was approved before the last one counts for nothing (the queue's asShown).
-func (f *Forgejo) Came(ctx context.Context, repo string, n int64, commit string) (came, last time.Time, err error) {
+// Out of that time the two can differ, and nothing says so. A push while it is closed isn't noted: the commit is its head
+// once it is open again, while the forge may show the diff of the one before; closed and opened once more, the forge may take
+// the commit up, and that isn't noted either. Pointed at another branch, its diff was another. The approvals stand through all of it.
+func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string) (from, to time.Time, err error) {
 	var evs []struct {
 		Type    string    `json:"type"`
 		Body    string    `json:"body"`
 		Created time.Time `json:"created_at"`
 	}
 	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
-		return came, last, err
+		return from, to, err
 	}
-	elsewhere := false
 	for _, e := range evs { // oldest first
 		switch e.Type {
 		case "change_target_branch":
-			elsewhere = elsewhere || !came.IsZero()
+			from, to = time.Time{}, time.Time{}
 		case "pull_push":
-			last = e.Created
+			from, to = time.Time{}, time.Time{}
 			var push struct {
-				Commits []string `json:"commit_ids"`
+				Commits []string `json:"commit_ids"` // oldest first; of a forced one, what was and what is
 			}
-			if came.IsZero() && json.Unmarshal([]byte(e.Body), &push) == nil && slices.Contains(push.Commits, commit) {
-				came = e.Created
+			if json.Unmarshal([]byte(e.Body), &push) == nil && len(push.Commits) > 0 && push.Commits[len(push.Commits)-1] == commit {
+				from = e.Created
+			}
+		case "close":
+			if to.IsZero() {
+				to = e.Created
 			}
 		}
 	}
-	if elsewhere {
-		came = time.Time{}
-	}
-	return came, last, nil
+	return from, to, nil
 }
 
 // Review is a verdict on a pull request: an approval, or a request for changes.

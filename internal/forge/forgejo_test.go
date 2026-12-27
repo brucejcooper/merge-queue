@@ -171,30 +171,43 @@ func TestExcerptKeepsTheReasonLastAndTheCompilers(t *testing.T) {
 	}
 }
 
-// When a commit came is by the first push that named it, in words of the forge's own: a comment's aren't.
-func TestCameIsByTheFirstPushOfIt(t *testing.T) {
-	f := &Forgejo{Token: "tk", URL: server(t, map[string]string{"/api/v1/repos/o/r/issues/7/timeline": `[
-		{"type":"comment","body":"{\"commit_ids\":[\"b\"]}","created_at":"2026-12-20T01:00:00+08:00"},
-		{"type":"pull_push","body":"{\"is_force_push\":false,\"commit_ids\":[\"a\",\"b\"]}","created_at":"2026-12-20T09:00:00+08:00"},
-		{"type":"pull_push","body":"{\"is_force_push\":true,\"commit_ids\":[\"b\",\"c\"]}","created_at":"2026-12-20T10:00:00+08:00"},
-		{"type":"pull_push","body":"{\"is_force_push\":true,\"commit_ids\":[\"c\",\"b\"]}","created_at":"2026-12-20T11:00:00+08:00"}]`,
-		"/api/v1/repos/o/r/issues/9/timeline": `[
-		{"type":"pull_push","body":"{\"commit_ids\":[\"b\"]}","created_at":"2026-12-20T09:00:00+08:00"},
-		{"type":"change_target_branch","body":"","created_at":"2026-12-20T10:00:00+08:00"},
-		{"type":"pull_push","body":"{\"commit_ids\":[\"c\"]}","created_at":"2026-12-20T11:00:00+08:00"},
-		{"type":"pull_push","body":"{\"commit_ids\":[\"c\",\"b\"]}","created_at":"2026-12-20T12:00:00+08:00"}]`}).URL}
-	for commit, want := range map[string]string{"b": "2026-12-20T01:00:00Z", "c": "2026-12-20T02:00:00Z", "other": "0001-01-01T00:00:00Z"} {
-		if at, last, err := f.Came(context.Background(), "o/r", 7, commit); err != nil || at.UTC().Format(time.RFC3339) != want || last.UTC().Format(time.RFC3339) != "2026-12-20T03:00:00Z" {
-			t.Errorf("%s: %v %v %v; want %s", commit, at, last, err, want)
-		}
+// The timeline vouches for a commit from the last push, if that brought it, to the closing after it (its replies are the forge's own, cut).
+func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
+	at := func(hour int, what, body string) string {
+		return fmt.Sprintf(`{"type":%q,"body":%q,"created_at":"2026-12-20T%02d:00:00+08:00"}`, what, body, hour+8)
 	}
-	// Pointed at another branch since, what was shown of it was another diff, also when it is pushed again.
-	for commit, want := range map[string]string{"b": "0001-01-01T00:00:00Z", "c": "2026-12-20T03:00:00Z"} {
-		if at, _, err := f.Came(context.Background(), "o/r", 9, commit); err != nil || at.UTC().Format(time.RFC3339) != want {
-			t.Errorf("pointed elsewhere, %s: %v %v; want %s", commit, at, err, want)
-		}
+	push := func(hour int, commits ...string) string {
+		return at(hour, "pull_push", `{"is_force_push":false,"commit_ids":["`+strings.Join(commits, `","`)+`"]}`)
 	}
-	if at, _, err := f.Came(context.Background(), "o/r", 8, "b"); err == nil {
-		t.Errorf("a timeline that can't be read: %v", at)
+	for name, c := range map[string]struct {
+		timeline []string
+		from, to int // 0: not told
+	}{
+		"opened with it":                      {[]string{push(1, "a", "h")}, 1, 0},
+		"a push on top":                       {[]string{push(1, "h", "a")}, 0, 0},
+		"replaced":                            {[]string{push(1, "h"), push(2, "h", "twin")}, 0, 0},
+		"replaced and brought back":           {[]string{push(1, "h"), push(2, "h", "twin"), push(3, "twin", "h")}, 3, 0},
+		"closed and opened again":             {[]string{push(1, "h"), at(2, "close", ""), at(3, "reopen", ""), at(4, "close", ""), at(5, "reopen", "")}, 1, 2},
+		"pushed after that":                   {[]string{push(1, "a"), at(2, "close", ""), at(3, "reopen", ""), push(4, "h")}, 4, 0},
+		"came while closed":                   {[]string{push(1, "a"), at(2, "close", ""), at(3, "reopen", "")}, 0, 0},
+		"pointed at another branch":           {[]string{push(1, "h"), at(2, "change_target_branch", "")}, 0, 0},
+		"pushed after it was":                 {[]string{push(1, "a"), at(2, "change_target_branch", ""), push(3, "h")}, 3, 0},
+		"in a comment's words":                {[]string{push(1, "a"), at(2, "comment", `{"commit_ids":["h"]}`)}, 0, 0},
+		"a push of which nothing can be read": {[]string{push(1, "h"), at(2, "pull_push", "")}, 0, 0},
+	} {
+		f := &Forgejo{Token: "tk", URL: server(t, map[string]string{"/api/v1/repos/o/r/issues/7/timeline": "[" + strings.Join(c.timeline, ",") + "]"}).URL}
+		from, to, err := f.Shown(context.Background(), "o/r", 7, "h")
+		hour := func(at time.Time) int {
+			if at.IsZero() {
+				return 0
+			}
+			return at.UTC().Hour()
+		}
+		if err != nil || hour(from) != c.from || c.from != 0 && hour(to) != c.to {
+			t.Errorf("%s: %v %v %v", name, from, to, err)
+		}
+		if _, _, err := f.Shown(context.Background(), "o/r", 8, "h"); err == nil {
+			t.Error("a timeline that can't be read")
+		}
 	}
 }
