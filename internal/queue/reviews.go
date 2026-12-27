@@ -122,7 +122,8 @@ func (q *Queue) anew(gap bool) string {
 }
 
 // guarded: the first, passed, may be let go for all that Guards says. What it changes at their paths is read from its
-// trial, which is the merge that is about to be made; one that lacks an approval leaves (docs/design.md, D12).
+// trial, which is the merge that is about to be made; one that lacks an approval leaves (docs/design.md, D12). Theirs is
+// one of the newest commit, or an earlier yes that still holds for what is at those paths (stillYes).
 func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
 	e.LetBy = nil
 	for _, g := range q.C.Guards {
@@ -145,6 +146,13 @@ func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
 			e.LetBy = append(e.LetBy, g.By)
 			continue
 		}
+		if still, err := q.stillYes(ctx, e, g, rs); err != nil {
+			return false, err
+		} else if still {
+			e.LetBy = append(e.LetBy, g.By)
+			q.logf("#%d: %s's earlier yes holds: it does the same as then to %s", e.Number, g.By, strings.Join(at, ", "))
+			continue
+		}
 		p, err := q.F.Pull(ctx, q.C.Repo, e.Number)
 		if err != nil {
 			return false, err
@@ -161,6 +169,25 @@ func (q *Queue) guarded(ctx context.Context, e *Entry) (bool, error) {
 		return false, nil
 	}
 	return true, nil
+}
+
+// stillYes: they approved an earlier commit, haven't said otherwise since, and the merge does just the same at those paths as
+// that commit did as they were shown it: by git's hashes of what is there before and after. So however much else has moved, and
+// however often the branch was merged in, their yes to that is to what goes in (docs/design.md, D12). As they were shown it: the commit
+// parts from the branch in one place, where the branch had stood already when it came (as D13 asks of the newest).
+func (q *Queue) stillYes(ctx context.Context, e *Entry, g Guard, rs []forge.Review) (bool, error) {
+	yes, from, err := q.F.Yes(ctx, q.C.Repo, e.Number, g.By, rs)
+	if err != nil || yes == "" || yes == e.Head {
+		return false, err
+	}
+	if here, err := q.G.Bring(ctx, yes); err != nil || !here {
+		return false, err
+	}
+	base, at, err := q.G.Parted(ctx, q.s.Main, yes)
+	if err != nil || base == "" || at.Add(q.C.margin()).After(from) {
+		return false, err
+	}
+	return q.G.Same(ctx, base, yes, e.Trial, g.Paths)
 }
 
 // whose names those whose requests they are: "ann's request", "ann's and bruce's requests".

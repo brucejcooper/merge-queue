@@ -226,7 +226,7 @@ that left, with why.
 
 - **D12 What only one person lets in is read from the trial, as it is let go** (2026-12-26, AAE's t-4443). Each of `approval_if_changed` is a
   person (`by`) and paths, as D11's. When the first has passed and is about to get its `success`, its trial is held against the trial's first parent, which is the branch
-  now: where they differ at one of the paths, `by`'s latest verdict must be an approval of the head. Else it leaves, and is told to merge the branch in, which makes its own
+  now: where they differ at one of the paths, `by`'s latest verdict must be an approval of the head, or an earlier yes that still holds (below). Else it leaves, and is told to merge the branch in, which makes its own
   changes show what it does there.
   The forge knows nothing of that approval, so while one that was let go isn't merged yet, each look holds it against the approval again, as D10 does for a request for changes.
   *Why the trial:* it is the merge commit the forge is about to make (D5, step 7), so nothing is guessed. (Asked for as a rebase, it isn't: each commit is put on the branch by itself, and one
@@ -234,6 +234,11 @@ that left, with why.
   place the branch has moved it to, and a branch that holds another's commit and undoes it shows neither. *Why as it is let go, and not as the trial is made:* the approval may be given or taken
   back meanwhile, and one checked behind others is only then on the branch as it is. A check is spent on one that then leaves; whoever asks for the merge (AAE's boundary) looks before,
   by the same comparison, so that is rare. *Why not left to whoever asks:* they look before the pull request joins, and others go in ahead of it.
+  *An earlier yes holds for what it was about* (2026-12-27, AAE's t-3929; until then every push took it, so AAE's #1871 came to Bruce four times with the same change of these files). `by`'s last word is an approval of an
+  earlier commit, which they didn't take back (a push has the forge dismiss it, which is no word of theirs), and the trial does at these paths just what that commit did: each file goes from the same content to the same, by git's
+  modes and hashes (`Git.Same`), and none is a link, whose content is elsewhere. So it stands however often the branch is merged in, or it is put on it anew, and whatever else the pull request changes: that is for the approvals every commit
+  needs. It doesn't once one of these files is another in the pull request, or in the branch, since. *What they were shown* must be known, as in D13: the pull request was never closed or pointed at another branch, and that commit parts from the branch in one place
+  where the branch had stood before it came. Else one could take in another's open change and undo it, which the diff didn't show, and have the same hashes once that is in. AAE's boundary finds the same before one joins (its `pulldelta.Keeps`): **change both**, or it lets one through that is sent back here each time.
   The paths are written here and, for AAE, in its `guardedFiles`. One missing here is still looked at there, when the merge is asked for.
   The person's own pull request: the forge takes nobody's approval of their own, so it leaves, and is told to close it and have another account open it: the two share the commit, and
   the queue's `success` on it would have the forge merge whichever still has its request. An override (D4) passes this too, and is kept to

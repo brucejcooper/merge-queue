@@ -256,30 +256,11 @@ type Shown struct {
 // Of reviews it goes by the timeline's order too, not by their own times: a draft is dated when it was begun, and each review of
 // its giver's touches all their dismissed ones.
 func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string, rs []Review) (Shown, error) {
-	var evs []struct {
-		Type    string    `json:"type"`
-		Body    string    `json:"body"`
-		Review  int64     `json:"review_id"`
-		Created time.Time `json:"created_at"`
-		// Of a review_request: whose is asked for, and that it no longer is.
-		Of struct {
-			Login string `json:"login"`
-		} `json:"assignee"`
-		Withdrawn bool `json:"removed_assignee"`
-	}
-	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
+	evs, of, sent, err := f.timeline(ctx, repo, n, rs)
+	if err != nil {
 		return Shown{}, err
 	}
-	of, sent := map[int64]Review{}, map[int64]int{}
 	anew := map[string]bool{} // whose review is asked for: their approval from before doesn't count on the forge until that is withdrawn
-	for _, r := range rs {
-		of[r.ID] = r
-	}
-	for i, e := range evs {
-		if e.Type == "review" {
-			sent[e.Review] = i // its last entry: one written as a draft has one from when it was begun, too
-		}
-	}
 	s := Shown{Saw: map[string]bool{}}
 	newest, vouches := "", true
 	for i, e := range evs { // oldest first
@@ -292,13 +273,11 @@ func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string
 			s.Gap = true
 		case "pull_push":
 			vouches = vouches && !s.Gap
-			var push struct {
-				Commits []string `json:"commit_ids"` // oldest first; of a forced one, what was and what is
+			commits := e.pushed()
+			if newest = ""; len(commits) > 0 {
+				newest = commits[len(commits)-1]
 			}
-			if newest = ""; json.Unmarshal([]byte(e.Body), &push) == nil && len(push.Commits) > 0 {
-				newest = push.Commits[len(push.Commits)-1]
-			}
-			if s.From.IsZero() && slices.Contains(push.Commits, commit) {
+			if s.From.IsZero() && slices.Contains(commits, commit) {
 				s.From = e.Created
 			}
 		case "review":
@@ -321,6 +300,85 @@ func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string
 		return Shown{Gap: s.Gap}, nil
 	}
 	return s, nil
+}
+
+// Yes is the commit that somebody approved last, and when a push first named that, where they have said nothing against the
+// pull request since and didn't take it back; that a push had the forge dismiss it, or that they are asked again, is no word of theirs.
+// (A dismissal in another's name is a push's. By hand it takes an administrator.) "": there is none, or the pull request was closed or
+// pointed at another branch at some time, and what they were shown isn't known (Shown). rs are its reviews, read before it.
+func (f *Forgejo) Yes(ctx context.Context, repo string, n int64, who string, rs []Review) (commit string, from time.Time, err error) {
+	evs, of, sent, err := f.timeline(ctx, repo, n, rs)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	last, named := Review{}, map[string]time.Time{}
+	for i, e := range evs { // oldest first
+		r, known := of[e.Review]
+		theirs := known && strings.EqualFold(r.User, who)
+		switch {
+		case e.Type == "close" || e.Type == "change_target_branch":
+			return "", time.Time{}, nil
+		case e.Type == "pull_push":
+			for _, c := range e.pushed() {
+				if _, before := named[c]; !before {
+					named[c] = e.Created
+				}
+			}
+		case e.Type == "review" && theirs && sent[r.ID] == i:
+			last = r
+		case e.Type == "dismiss_review" && theirs && r.ID == last.ID && (e.User.Login == "" || strings.EqualFold(e.User.Login, who)):
+			last = Review{}
+		}
+	}
+	if !last.Approves {
+		return "", time.Time{}, nil
+	}
+	return last.Commit, named[last.Commit], nil
+}
+
+// event is one of a pull request's timeline.
+type event struct {
+	Type    string    `json:"type"`
+	Body    string    `json:"body"`
+	Review  int64     `json:"review_id"`
+	Created time.Time `json:"created_at"`
+	User    struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	// Of a review_request: whose is asked for, and that it no longer is.
+	Of struct {
+		Login string `json:"login"`
+	} `json:"assignee"`
+	Withdrawn bool `json:"removed_assignee"`
+}
+
+// pushed are the commits that a push brought, oldest first; of a forced one, what was and what is.
+func (e event) pushed() []string {
+	var push struct {
+		Commits []string `json:"commit_ids"`
+	}
+	if json.Unmarshal([]byte(e.Body), &push) != nil {
+		return nil
+	}
+	return push.Commits
+}
+
+// timeline is all of it, oldest first, with the reviews by their number, and where the timeline has each as it was sent:
+// its last entry, as one written as a draft has one from when it was begun, too.
+func (f *Forgejo) timeline(ctx context.Context, repo string, n int64, rs []Review) (evs []event, of map[int64]Review, sent map[int64]int, err error) {
+	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
+		return nil, nil, nil, err
+	}
+	of, sent = map[int64]Review{}, map[int64]int{}
+	for _, r := range rs {
+		of[r.ID] = r
+	}
+	for i, e := range evs {
+		if e.Type == "review" {
+			sent[e.Review] = i
+		}
+	}
+	return evs, of, sent, nil
 }
 
 // Review is a verdict on a pull request: an approval, or a request for changes.

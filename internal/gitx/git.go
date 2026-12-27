@@ -119,9 +119,45 @@ func (g *Git) Merge(ctx context.Context, on, head, message string) (sha, tree st
 // Changes: what a trial (Merge's commit) brings to the one it was made on differs at one of the
 // paths, each a file or a directory, taken as it is written. A file moved away counts as changed.
 func (g *Git) Changes(ctx context.Context, sha string, paths []string) (bool, error) {
-	args := []string{"diff", "--name-only", "--no-renames", sha + "^1", sha, "--"}
-	out, err := g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
+	out, err := g.differ(ctx, sha+"^1", sha, paths)
 	return out != "", err
+}
+
+// differ is what differs at the paths, a line for each file: its mode and hash before and after.
+func (g *Git) differ(ctx context.Context, from, to string, paths []string) (string, error) {
+	args := []string{"diff", "--raw", "--no-abbrev", "--no-renames", from, to, "--"}
+	return g.run(ctx, []string{"GIT_LITERAL_PATHSPECS=1"}, append(args, paths...)...)
+}
+
+// Same: a trial does to every file at the paths just what a commit did that parted from the branch at base: each goes from
+// the same content to the same. Never where one is a link, or anything but a file: what that leads to is content too.
+func (g *Git) Same(ctx context.Context, base, commit, sha string, paths []string) (bool, error) {
+	was, err := g.differ(ctx, base, commit, paths)
+	if err != nil {
+		return false, err
+	}
+	is, err := g.differ(ctx, sha+"^1", sha, paths)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range strings.Split(is, "\n") { // ":<mode before> <mode after> <hash before> <hash after> <how>\t<path>"
+		if f := strings.Fields(l); len(f) < 2 || !slices.Contains([]string{"100644", "100755", "000000"}, f[1]) {
+			return false, nil
+		}
+	}
+	return was == is, nil
+}
+
+// Bring has a commit here, where the forge has it still: one that a forced push took out of its pull request was never
+// fetched, if no look came between.
+func (g *Git) Bring(ctx context.Context, sha string) (bool, error) {
+	if here, err := g.Has(ctx, sha); here || err != nil {
+		return here, err
+	}
+	if _, err := g.run(ctx, nil, "fetch", "-q", "--no-tags", g.Base, sha); err != nil && ctx.Err() != nil {
+		return false, err
+	}
+	return g.Has(ctx, sha)
 }
 
 // Parted is where head parted from the branch at on, and that commit's date: their one merge base, when it is a

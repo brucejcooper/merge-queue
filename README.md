@@ -47,7 +47,7 @@ So is a queue with no `checks`, with `approvals` left out or under 1, or with fe
 
 A queue's `approval_if_changed` names what only one person lets in (design.md D12), such as
 `[{"by": "bruce", "paths": ["keys", "deploy/hosts.nix"]}]`: one that changes something there, as it merges, needs their own
-approval of its newest commit besides the usual ones, or it leaves the queue.
+approval besides the usual ones, or it leaves the queue: of its newest commit, or of an earlier one that did just the same there.
 
 A queue's `block_on_rejected_reviews: true` says that its branch's protection has that set, which the
 queue's account can't read: any request for changes the forge still counts then keeps a pull request
