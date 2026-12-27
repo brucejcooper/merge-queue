@@ -105,11 +105,11 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 }
 
 // unseen are those whose approval of the head stands and who never approved it from from to to. That they did counts also
-// where their next approval took its place: AAE's judge posts as its reviewer.
+// where their next approval took its place: AAE's judge posts as its reviewer. One begun as a draft counts from when it was sent.
 func unseen(rs []forge.Review, head string, from, to time.Time) (who []string) {
 	for _, r := range rs {
 		if r.Approves && !r.Gone && r.Commit == head && !slices.ContainsFunc(rs, func(o forge.Review) bool {
-			return o.Approves && o.Commit == head && strings.EqualFold(o.User, r.User) && !o.At.Before(from) && (to.IsZero() || o.At.Before(to))
+			return o.Approves && o.Commit == head && strings.EqualFold(o.User, r.User) && !o.Sent.Before(from) && (to.IsZero() || o.Sent.Before(to))
 		}) {
 			who = append(who, r.User)
 		}

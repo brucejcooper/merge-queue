@@ -287,7 +287,8 @@ type Review struct {
 	User     string
 	Approves bool // else it asks for changes
 	Commit   string
-	At       time.Time // when it was given
+	At       time.Time // when it was given; of an approval written as a draft, when that was begun
+	Sent     time.Time // when it was sent, or the latest that can have been
 	Stale    bool      // the branch was pushed to since
 	Official bool      // the forge counts it, in the branch's protection
 	Gone     bool      // an approval that was dismissed: by a push, or by its giver's next review
@@ -315,6 +316,7 @@ func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, 
 			Stale     bool      `json:"stale"`
 			Official  bool      `json:"official"`
 			Dismissed bool      `json:"dismissed"`
+			Lines     int       `json:"comments_count"`
 		}
 		if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d/reviews?limit=50&page=%d", esc(repo), n, page), nil, &rs); err != nil {
 			return nil, err
@@ -323,17 +325,17 @@ func (f *Forgejo) Reviews(ctx context.Context, repo string, n int64) ([]Review, 
 			return out, nil
 		}
 		for _, r := range rs {
-			v := Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.Begun, Stale: r.Stale, Official: r.Official, Gone: r.Dismissed}
+			v := Review{ID: r.ID, User: r.User.Login, Approves: r.State == "APPROVED", Commit: r.Commit, At: r.Begun, Sent: r.Begun, Stale: r.Stale, Official: r.Official, Gone: r.Dismissed}
+			// submitted_at is when the review was begun, for one written as a draft its first line comment: sending it moves
+			// updated_at alone (and no push or later comment does). A dismissal moves that too. One without line comments was never a draft.
+			if r.Updated.After(r.Begun) && (!r.Dismissed || r.Lines > 0) {
+				v.Sent = r.Updated
+			}
 			if !v.Approves {
 				if r.State != "REQUEST_CHANGES" || r.Dismissed {
 					continue
 				}
-				// submitted_at is when the review was begun, for one written as a draft its first line
-				// comment: sending it moves updated_at alone (and no push or later comment does). An
-				// approval's isn't used: its dismissal moves it too.
-				if r.Updated.After(v.At) {
-					v.At = r.Updated
-				}
+				v.At = v.Sent
 			}
 			out = append(out, v)
 		}

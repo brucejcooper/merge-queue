@@ -244,6 +244,7 @@ that left, with why.
 
   Else it leaves, and is told what to do: merge the branch in, or push an empty commit where there is nothing to merge, after which its diff says it all; or, where the record has a gap, open another pull request.
   *Closed and opened again as it was,* as AAE has a check run again, it keeps the approvals from before, also where their giver has given another since (AAE's judge posts as its reviewer).
+  One written as a draft counts from when it was sent, not from when it was begun; where its giver's next has taken its place that isn't known any more, and one with line comments, which alone can have been a draft, counts from when that was.
   *Why a date:* the forge's merge commit holds nothing secret, so whoever guesses its second can make the same one beforehand and take that in; but it carries that second. *Why 10 s:* the forge had each of 829 merges
   on the branch within 5 s of its date, and of 1,000 honest pull requests the quickest came 12 s after the merge that it had taken in. A minute would have sent 29 of them back.
   *Asked of the branch, not of the trial,* whose first parent is a merge of the queue's own that the branch never gets: by the time one is let go, all those ahead are in the branch as the forge merged them.

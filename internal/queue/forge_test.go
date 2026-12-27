@@ -1251,25 +1251,45 @@ func approvedOnAnother(t *testing.T, how string) {
 }
 
 // One closed and opened again as it was, as AAE has a check run again, keeps the approval from before, also where its giver has given
-// another since. One given only after that doesn't count: what the forge showed by then isn't noted.
+// another since. One sent only after that doesn't count: what the forge showed by then isn't noted. Nor where it was begun before
+// that, as a draft, which is all that the forge tells of one that its giver's next has taken the place of.
 func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 	x := newFx(t)
-	keeps, late := x.pr("keeps", map[string]string{"a": "a\n"}, false), x.pr("late", map[string]string{"b": "b\n"}, false)
-	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, late)
-	if err != nil || len(rs) != 1 {
-		t.Fatal(rs, err)
+	reviews := func(n int64) string { return fmt.Sprintf("/repos/%s/pulls/%d/reviews", x.repo, n) }
+	keeps := x.pr("keeps", map[string]string{"a": "a\n"}, false)
+	late, draft, again := x.pr("late", map[string]string{"b": "b\n"}, false), x.pr("draft", map[string]string{"c": "c\n"}, false), x.pr("again", map[string]string{"d": "d\n"}, false)
+	begun := map[int64]int64{}
+	for n, file := range map[int64]string{late: "", draft: "c", again: "d"} {
+		rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
+		if err != nil || len(rs) != 1 {
+			t.Fatal(rs, err)
+		}
+		x.raw("bruce", "DELETE", fmt.Sprintf("%s/%d", reviews(n), rs[0].ID), nil, nil)
+		if file != "" {
+			var r struct {
+				ID int64 `json:"id"`
+			}
+			x.raw("aae-review", "POST", reviews(n), map[string]any{"event": "PENDING", "body": "wait", "commit_id": x.pull(n).Head, "comments": []map[string]any{{"path": file, "new_position": 1, "body": "hm"}}}, &r)
+			begun[n] = r.ID
+		}
 	}
-	x.raw("bruce", "DELETE", fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", x.repo, late, rs[0].ID), nil, nil)
 	time.Sleep(1100 * time.Millisecond)
-	for _, n := range []int64{keeps, late} {
+	for _, n := range []int64{keeps, late, draft, again} {
 		x.state(n, "closed")
 		x.state(n, "open")
-		x.approve(n)
+		if id := begun[n]; id != 0 {
+			x.raw("aae-review", "POST", fmt.Sprintf("%s/%d", reviews(n), id), map[string]any{"event": "APPROVED", "body": "ok"}, nil)
+		}
+		if n != draft {
+			x.approve(n)
+		}
 		x.schedule(n)
 	}
-	x.sent(late)
-	if c := x.comments(late); !strings.Contains(c, "aae-review approved its newest commit after it had been closed and opened again") || !strings.Contains(c, "open another pull request from it") {
-		t.Fatal(c)
+	for _, n := range []int64{late, draft, again} {
+		x.sent(n)
+		if c := x.comments(n); !strings.Contains(c, "aae-review approved its newest commit after it had been closed and opened again") || !strings.Contains(c, "open another pull request from it") {
+			t.Fatalf("#%d: %s", n, c)
+		}
 	}
 	x.until("#keeps merged", func() bool { return x.pull(keeps).Merged })
 }
