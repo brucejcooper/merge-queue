@@ -1033,7 +1033,7 @@ func (x *fx) sentBack(n int64) {
 	x.t.Helper()
 	x.until(fmt.Sprintf("#%d gone", n), func() bool { _, ok := x.gone(n); return ok })
 	if g, _ := x.gone(n); g.Result != "failed" || !strings.Contains(g.Why, "may not be what was shown") || x.pull(n).Merged || x.queueStatus(n) != "failure" ||
-		!strings.Contains(x.comments(n), "Merge main into the branch, see in the diff against main") {
+		!strings.Contains(x.comments(n), "Merge main into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against main") {
 		x.t.Fatalf("%+v; comments: %s", g, x.comments(n))
 	}
 	if x.key() != "NEW\n" {
@@ -1105,6 +1105,41 @@ func TestTheBranchesNextMergeMadeBeforehandIsSentBack(t *testing.T) {
 	g.gitAs("bruce", "push", "-q", "origin", "main")
 	x.schedule(undoes)
 	x.sentBack(undoes)
+}
+
+// One was approved while it pointed at another branch, an older main: its diff there said nothing of the older key that it
+// holds. Pointed at main, its approvals stand on the forge, and it is sent back.
+func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
+	x := newFx(t)
+	x.raw("bruce", "POST", "/repos/"+x.repo+"/branches", map[string]string{"new_branch_name": "older", "old_ref_name": "main"}, nil)
+	g := x.tree()
+	old, err := os.ReadFile(g.dir + "/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.changes("newer", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": base64.StdEncoding.EncodeToString([]byte("NEW\n"))}})
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/1/merge", x.repo), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	g.git("fetch", "-q", "origin")
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("README.md", string(old))
+	g.write("mine", "m\n")
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/undoes")
+	var p struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:undoes", "base": "older", "title": "undoes"}, &p)
+	x.pushed(p.Number)
+	if s := x.shows(p.Number); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	x.approve(p.Number)
+	x.raw("aae-dev", "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", x.repo, p.Number), map[string]string{"base": "main"}, nil)
+	x.pushed(p.Number)
+	x.schedule(p.Number)
+	x.sentBack(p.Number)
+	if c := x.comments(p.Number); !strings.Contains(c, "before it was pointed at main") {
+		t.Fatal(c)
+	}
 }
 
 // One whose newest commit came sooner after the commit it starts from than can be told apart is sent back too.

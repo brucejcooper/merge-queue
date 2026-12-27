@@ -236,7 +236,9 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 }
 
 // Came is when a commit first came to a pull request, by the forge's own clock: opening one is a push
-// too. Zero: its timeline names no push of it.
+// too. Zero where its timeline doesn't show that every diff of it was against the branch it merges into: no push of it is
+// named (one made while it was closed), or it was pointed at another branch since. The forge keeps an approval through
+// that, and may bring one back when the same commit is pushed again, so no later push of it counts either.
 func (f *Forgejo) Came(ctx context.Context, repo string, n int64, commit string) (time.Time, error) {
 	var evs []struct {
 		Type    string    `json:"type"`
@@ -247,11 +249,14 @@ func (f *Forgejo) Came(ctx context.Context, repo string, n int64, commit string)
 		return time.Time{}, err
 	}
 	var came time.Time
-	for _, e := range evs {
+	for _, e := range evs { // oldest first
 		var push struct {
 			Commits []string `json:"commit_ids"`
 		}
-		if e.Type == "pull_push" && json.Unmarshal([]byte(e.Body), &push) == nil && slices.Contains(push.Commits, commit) && (came.IsZero() || e.Created.Before(came)) {
+		switch {
+		case e.Type == "change_target_branch" && !came.IsZero():
+			return time.Time{}, nil
+		case e.Type == "pull_push" && came.IsZero() && json.Unmarshal([]byte(e.Body), &push) == nil && slices.Contains(push.Commits, commit):
 			came = e.Created
 		}
 	}

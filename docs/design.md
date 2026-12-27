@@ -237,10 +237,11 @@ that left, with why.
   that are in it at once. So as the first is let go, beside D12, its head and the branch as it is must have (`asShown`)
   1. one merge base, by who is whose parent;
   2. which the branch itself has stood at (on its line of first parents), not one that came in with another change;
-  3. dated 10 seconds or more before the head came to the pull request, by the forge's timeline.
+  3. dated 10 seconds or more before the head came to the pull request, by the forge's timeline;
+  4. in a pull request not pointed at another branch since: the forge keeps its approvals through that (`change_target_branch`), given on a diff against another branch. So a commit that came before counts no more, pushed again or not. Nor does one that came while it was closed, which the timeline doesn't name. (None of those 1,000 was.)
 
   Then the branch had that commit already whenever anyone looked at that head, so every diff they were shown was measured from it, and a merge from that base does what such a diff says. Else it leaves, and is told to
-  merge the branch in, after which its diff does say it.
+  merge the branch in, or to push an empty commit where there is nothing to merge, after which its diff does say it.
   *Why 3:* the forge's merge commit holds nothing secret, so whoever guesses its second can make the same one beforehand and take that in; but it carries that second. *Why 10 s:* the forge had each of 829 merges
   on the branch within 5 s of its date, and of 1,000 honest pull requests the quickest came 12 s after the merge that it had taken in. A minute would have sent 29 of them back.
   *Asked of the branch, not of the trial,* whose first parent is a merge of the queue's own that the branch never gets: by the time one is let go, all those ahead are in the branch as the forge merged them.

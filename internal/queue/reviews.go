@@ -75,21 +75,22 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	margin := q.C.Margin
-	if margin == 0 {
-		margin = partedMargin
-	}
-	if base != "" && !came.IsZero() && !at.Add(margin).After(came) {
+	if base != "" && !came.IsZero() && !at.Add(q.C.margin()).After(came) {
 		return true, nil
 	}
 	b := q.C.Branch
-	why := fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
-	if base != "" {
-		why = fmt.Sprintf("Git merges it from %s, where %s was only from %s on, and its newest commit had come here by then, or within %s.", short(base), b, at.UTC().Format(time.RFC3339), margin)
+	var why string
+	switch {
+	case base == "":
+		why = fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
+	case came.IsZero():
+		why = fmt.Sprintf("Its newest commit came while it was closed, or before it was pointed at %s.", b)
+	default:
+		why = fmt.Sprintf("Git merges it from %s, where %s was only from %s on, and its newest commit had come here by then, or within %s.", short(base), b, at.UTC().Format(time.RFC3339), q.C.margin())
 	}
 	q.fail(ctx, 0, "failed", "what its merge does may not be what was shown when it was approved",
-		fmt.Sprintf("%s So the diff that was approved may have been measured from somewhere else. If this branch holds an older state of something that the other change brought, that diff didn't show it, and the merge would put it back in %s, with no conflict. "+
-			"Merge %s into the branch, see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", why, b, b, b))
+		fmt.Sprintf("%s So the diff that was approved may have been measured from somewhere else. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. "+
+			"Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", why, b, b, b))
 	return false, nil
 }
 

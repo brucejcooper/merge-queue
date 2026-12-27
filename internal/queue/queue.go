@@ -99,6 +99,13 @@ func (c Config) release() time.Duration {
 	return c.Release
 }
 
+func (c Config) margin() time.Duration {
+	if c.Margin == 0 {
+		return partedMargin
+	}
+	return c.Margin
+}
+
 // sound: the queue holds something back. With no Checks every trial passes unchecked, and with no Approvals one that
 // nobody approved joins; with fewer Approvers than Approvals nothing ever would.
 // And each path of ChecksIf and Guards can match. A pattern (the forge's own `paths` takes them) is a name that no
