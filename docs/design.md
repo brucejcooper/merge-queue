@@ -238,7 +238,9 @@ that left, with why.
   1. one merge base, by who is whose parent;
   2. which the branch itself has stood at (on its line of first parents), not one that came in with another change;
   3. dated 10 seconds or more before the head came to the pull request, by the forge's timeline;
-  4. in a pull request not pointed at another branch since: the forge keeps its approvals through that (`change_target_branch`), given on a diff against another branch. So a commit that came before counts no more, pushed again or not. Nor does one that came while it was closed, which the timeline doesn't name. (None of those 1,000 was.)
+  4. in a pull request not pointed at another branch since: the forge keeps its approvals through that (`change_target_branch`), given on a diff against another branch. So a commit that came before counts no more, pushed again or not. (None of those 1,000 was.)
+  5. and with no standing approval of the head, whoever's, from before the last push in that timeline. A commit pushed while the pull request is closed is its head once it is opened again, but the timeline doesn't name it, and the forge may go on
+     showing the diff of the commit before. A later push that replaces it, or brings it back, does name it, and an approval of it can stand through both. (Of 500 honest merges none had such an approval: a push takes the earlier ones back.)
 
   Then the branch had that commit already whenever anyone looked at that head, so every diff they were shown was measured from it, and a merge from that base does what such a diff says. Else it leaves, and is told to
   merge the branch in, or to push an empty commit where there is nothing to merge, after which its diff does say it.

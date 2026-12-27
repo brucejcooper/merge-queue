@@ -184,17 +184,17 @@ func TestCameIsByTheFirstPushOfIt(t *testing.T) {
 		{"type":"pull_push","body":"{\"commit_ids\":[\"c\"]}","created_at":"2026-12-20T11:00:00+08:00"},
 		{"type":"pull_push","body":"{\"commit_ids\":[\"c\",\"b\"]}","created_at":"2026-12-20T12:00:00+08:00"}]`}).URL}
 	for commit, want := range map[string]string{"b": "2026-12-20T01:00:00Z", "c": "2026-12-20T02:00:00Z", "other": "0001-01-01T00:00:00Z"} {
-		if at, err := f.Came(context.Background(), "o/r", 7, commit); err != nil || at.UTC().Format(time.RFC3339) != want {
-			t.Errorf("%s: %v %v; want %s", commit, at, err, want)
+		if at, last, err := f.Came(context.Background(), "o/r", 7, commit); err != nil || at.UTC().Format(time.RFC3339) != want || last.UTC().Format(time.RFC3339) != "2026-12-20T03:00:00Z" {
+			t.Errorf("%s: %v %v %v; want %s", commit, at, last, err, want)
 		}
 	}
 	// Pointed at another branch since, what was shown of it was another diff, also when it is pushed again.
 	for commit, want := range map[string]string{"b": "0001-01-01T00:00:00Z", "c": "2026-12-20T03:00:00Z"} {
-		if at, err := f.Came(context.Background(), "o/r", 9, commit); err != nil || at.UTC().Format(time.RFC3339) != want {
+		if at, _, err := f.Came(context.Background(), "o/r", 9, commit); err != nil || at.UTC().Format(time.RFC3339) != want {
 			t.Errorf("pointed elsewhere, %s: %v %v; want %s", commit, at, err, want)
 		}
 	}
-	if at, err := f.Came(context.Background(), "o/r", 8, "b"); err == nil {
+	if at, _, err := f.Came(context.Background(), "o/r", 8, "b"); err == nil {
 		t.Errorf("a timeline that can't be read: %v", at)
 	}
 }

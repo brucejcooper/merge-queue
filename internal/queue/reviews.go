@@ -71,11 +71,17 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	came, err := q.F.Came(ctx, q.C.Repo, e.Number, e.Head)
+	came, last, err := q.F.Came(ctx, q.C.Repo, e.Number, e.Head)
 	if err != nil {
 		return false, err
 	}
-	if base != "" && !came.IsZero() && !at.Add(q.C.margin()).After(came) {
+	rs, err := q.F.Reviews(ctx, q.C.Repo, e.Number)
+	if err != nil {
+		return false, err
+	}
+	// Given before the last push that the forge noted, by whomever: it may have been given on the diff of another commit (Came).
+	early := slices.ContainsFunc(rs, func(r forge.Review) bool { return r.Approves && !r.Gone && r.Commit == e.Head && r.At.Before(last) })
+	if base != "" && !came.IsZero() && !early && !at.Add(q.C.margin()).After(came) {
 		return true, nil
 	}
 	b := q.C.Branch
@@ -85,6 +91,8 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 		why = fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
 	case came.IsZero():
 		why = fmt.Sprintf("Its newest commit came while it was closed, or before it was pointed at %s.", b)
+	case early:
+		why = "Its newest commit was approved before the last push that the forge noted, as one that came while it was closed can be: the forge may then have shown the diff of another commit."
 	default:
 		why = fmt.Sprintf("Git merges it from %s, where %s was only from %s on, and its newest commit had come here by then, or within %s.", short(base), b, at.UTC().Format(time.RFC3339), q.C.margin())
 	}

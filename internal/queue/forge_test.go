@@ -1142,6 +1142,93 @@ func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
 	}
 }
 
+// One was approved when its newest commit had come while it was closed, while the forge may still show the diff of the one before.
+// The commit is then replaced and brought back, which has the forge name it at last, its approvals standing.
+// So it is with one that the forge had noted before, replaced by an honest one, and brought back while it was closed.
+func TestOneApprovedBeforeItsCommitWasNotedIsSentBack(t *testing.T) {
+	for name, before := range map[string]bool{"new": false, "brought back": true} {
+		t.Run(name, func(t *testing.T) { approvedUnnoted(t, before) })
+	}
+}
+
+func approvedUnnoted(t *testing.T, before bool) {
+	x := newFx(t)
+	g := x.tree()
+	old, err := os.ReadFile(g.dir + "/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.changes("newer", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": base64.StdEncoding.EncodeToString([]byte("NEW\n"))}})
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/1/merge", x.repo), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	g.git("fetch", "-q", "origin")
+	g.git("checkout", "-qb", "undoes", "origin/main")
+	g.write("mine", "m\n")
+	honest := g.git("rev-parse", "HEAD")
+	n := g.propose("undoes")
+	push := func(at string) {
+		t.Helper()
+		g.git("push", "-qf", x.url+"/aae-dev/"+x.name+".git", at+":refs/heads/undoes")
+	}
+	noted := func(commit string, times int) {
+		t.Helper()
+		x.until(fmt.Sprintf("%d pushes of it are noted", times), func() bool {
+			var evs []struct {
+				Type string `json:"type"`
+				Body string `json:"body"`
+			}
+			x.raw("bruce", "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", x.repo, n), nil, &evs)
+			named := 0
+			for _, e := range evs {
+				if e.Type == "pull_push" && strings.Contains(e.Body, commit) {
+					named++
+				}
+			}
+			return named == times
+		})
+		x.pushed(n)
+	}
+	g.write("README.md", string(old))
+	hidden, already := g.git("rev-parse", "HEAD"), 0
+	if before {
+		push(hidden)
+		noted(hidden, 1)
+		push(honest)
+		noted(hidden, 2)
+		already = 2
+	}
+	x.state(n, "closed")
+	push(hidden)
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/carrier") // brings the commit into the repository
+	var c struct {
+		Number int64 `json:"number"`
+	}
+	x.raw("aae-dev", "POST", "/repos/"+x.repo+"/pulls", map[string]string{"head": "aae-dev:carrier", "base": "main", "title": "carrier"}, &c)
+	x.pushed(c.Number)          // the forge has worked through what was pushed: opened again before, it would note the commit at once,
+	time.Sleep(2 * time.Second) // and show its diff, as it should
+	x.state(n, "open")
+	x.until("the commit is its head", func() bool { return x.pull(n).Head == hidden })
+	if s := x.shows(n); !slices.Equal(s, []string{"mine"}) {
+		t.Fatalf("its diff shows %v, or this shows nothing", s)
+	}
+	x.review("aae-review", n, "APPROVED", hidden, "ok")
+	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
+	g.git("commit", "-q", "--amend", "-m", "its twin")
+	push("HEAD")
+	noted(hidden, already+1)
+	push(hidden)
+	noted(hidden, already+2)
+	x.until("it is its head again", func() bool { return x.pull(n).Head == hidden })
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
+	if ok, _ := x.q.C.weigh(rs, hidden); err != nil || !ok {
+		x.approve(n) // where the forge took that one back, a guard's of the same time may stand all the same
+	}
+	x.schedule(n)
+	x.sentBack(n)
+	if c := x.comments(n); !strings.Contains(c, "approved before the last push that the forge noted") {
+		t.Fatal(c)
+	}
+}
+
 // One whose newest commit came sooner after the commit it starts from than can be told apart is sent back too.
 func TestOneTooCloseToWhereItPartsIsSentBack(t *testing.T) {
 	x := newFx(t)

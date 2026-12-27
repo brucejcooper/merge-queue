@@ -235,32 +235,41 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 	return on, by, at, nil
 }
 
-// Came is when a commit first came to a pull request, by the forge's own clock: opening one is a push
-// too. Zero where its timeline doesn't show that every diff of it was against the branch it merges into: no push of it is
-// named (one made while it was closed), or it was pointed at another branch since. The forge keeps an approval through
-// that, and may bring one back when the same commit is pushed again, so no later push of it counts either.
-func (f *Forgejo) Came(ctx context.Context, repo string, n int64, commit string) (time.Time, error) {
+// Came is when a commit first came to a pull request, and when the last push to it was, by the forge's own clock: opening
+// one is a push too. The first is zero where its timeline doesn't show that every diff of the commit was against the branch
+// it merges into: no push of it is named, or the pull request was pointed at another branch since. The forge keeps an
+// approval through that, and may bring one back when the same commit is pushed again, so no later push of it counts either.
+//
+// A push while it is closed isn't named. The commit is its head once it is open again, and the forge may still show the
+// diff of the one before, until another push. So what was approved before the last one counts for nothing (the queue's asShown).
+func (f *Forgejo) Came(ctx context.Context, repo string, n int64, commit string) (came, last time.Time, err error) {
 	var evs []struct {
 		Type    string    `json:"type"`
 		Body    string    `json:"body"`
 		Created time.Time `json:"created_at"`
 	}
 	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
-		return time.Time{}, err
+		return came, last, err
 	}
-	var came time.Time
+	elsewhere := false
 	for _, e := range evs { // oldest first
-		var push struct {
-			Commits []string `json:"commit_ids"`
-		}
-		switch {
-		case e.Type == "change_target_branch" && !came.IsZero():
-			return time.Time{}, nil
-		case e.Type == "pull_push" && came.IsZero() && json.Unmarshal([]byte(e.Body), &push) == nil && slices.Contains(push.Commits, commit):
-			came = e.Created
+		switch e.Type {
+		case "change_target_branch":
+			elsewhere = elsewhere || !came.IsZero()
+		case "pull_push":
+			last = e.Created
+			var push struct {
+				Commits []string `json:"commit_ids"`
+			}
+			if came.IsZero() && json.Unmarshal([]byte(e.Body), &push) == nil && slices.Contains(push.Commits, commit) {
+				came = e.Created
+			}
 		}
 	}
-	return came, nil
+	if elsewhere {
+		came = time.Time{}
+	}
+	return came, last, nil
 }
 
 // Review is a verdict on a pull request: an approval, or a request for changes.
