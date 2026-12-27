@@ -171,7 +171,7 @@ func TestExcerptKeepsTheReasonLastAndTheCompilers(t *testing.T) {
 	}
 }
 
-// The timeline vouches for a commit from the last push, if that brought it, to the closing after it (its replies are the forge's own, cut).
+// The timeline vouches for its newest commit where it was never closed before the last push, nor pointed at another branch, and until it is closed.
 func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 	at := func(hour int, what, body string) string {
 		return fmt.Sprintf(`{"type":%q,"body":%q,"created_at":"2026-12-20T%02d:00:00+08:00"}`, what, body, hour+8)
@@ -179,34 +179,38 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 	push := func(hour int, commits ...string) string {
 		return at(hour, "pull_push", `{"is_force_push":false,"commit_ids":["`+strings.Join(commits, `","`)+`"]}`)
 	}
+	shut := func(hour int) string { return at(hour, "close", "") + "," + at(hour, "reopen", "") }
 	for name, c := range map[string]struct {
 		timeline []string
 		from, to int // 0: not told
+		gap      bool
 	}{
-		"opened with it":                      {[]string{push(1, "a", "h")}, 1, 0},
-		"a push on top":                       {[]string{push(1, "h", "a")}, 0, 0},
-		"replaced":                            {[]string{push(1, "h"), push(2, "h", "twin")}, 0, 0},
-		"replaced and brought back":           {[]string{push(1, "h"), push(2, "h", "twin"), push(3, "twin", "h")}, 3, 0},
-		"closed and opened again":             {[]string{push(1, "h"), at(2, "close", ""), at(3, "reopen", ""), at(4, "close", ""), at(5, "reopen", "")}, 1, 2},
-		"pushed after that":                   {[]string{push(1, "a"), at(2, "close", ""), at(3, "reopen", ""), push(4, "h")}, 4, 0},
-		"came while closed":                   {[]string{push(1, "a"), at(2, "close", ""), at(3, "reopen", "")}, 0, 0},
-		"pointed at another branch":           {[]string{push(1, "h"), at(2, "change_target_branch", "")}, 0, 0},
-		"pushed after it was":                 {[]string{push(1, "a"), at(2, "change_target_branch", ""), push(3, "h")}, 3, 0},
-		"in a comment's words":                {[]string{push(1, "a"), at(2, "comment", `{"commit_ids":["h"]}`)}, 0, 0},
-		"a push of which nothing can be read": {[]string{push(1, "h"), at(2, "pull_push", "")}, 0, 0},
+		"opened with it":                      {[]string{push(1, "a", "h")}, 1, 0, false},
+		"pushed later":                        {[]string{push(1, "a"), push(2, "b", "h")}, 2, 0, false},
+		"a push on top":                       {[]string{push(1, "h", "a")}, 0, 0, false},
+		"replaced":                            {[]string{push(1, "h"), push(2, "h", "twin")}, 0, 0, false},
+		"replaced and brought back":           {[]string{push(1, "h"), push(2, "h", "twin"), push(3, "twin", "h")}, 1, 0, false},
+		"closed and opened again":             {[]string{push(1, "h"), shut(2), shut(4)}, 1, 2, true},
+		"came while closed":                   {[]string{push(1, "a"), shut(2)}, 0, 0, true},
+		"pushed after a closing":              {[]string{push(1, "a"), shut(2), push(4, "h")}, 0, 0, true},
+		"closed, replaced and brought back":   {[]string{push(1, "h"), shut(2), push(3, "h", "twin"), push(4, "twin", "h")}, 0, 0, true},
+		"pointed at another branch":           {[]string{push(1, "h"), at(2, "change_target_branch", "")}, 0, 0, true},
+		"pushed after it was":                 {[]string{push(1, "a"), at(2, "change_target_branch", ""), push(3, "h")}, 0, 0, true},
+		"in a comment's words":                {[]string{push(1, "a"), at(2, "comment", `{"commit_ids":["h"]}`)}, 0, 0, false},
+		"a push of which nothing can be read": {[]string{push(1, "h"), at(2, "pull_push", "")}, 0, 0, false},
 	} {
 		f := &Forgejo{Token: "tk", URL: server(t, map[string]string{"/api/v1/repos/o/r/issues/7/timeline": "[" + strings.Join(c.timeline, ",") + "]"}).URL}
-		from, to, err := f.Shown(context.Background(), "o/r", 7, "h")
+		from, to, gap, err := f.Shown(context.Background(), "o/r", 7, "h")
 		hour := func(at time.Time) int {
 			if at.IsZero() {
 				return 0
 			}
 			return at.UTC().Hour()
 		}
-		if err != nil || hour(from) != c.from || c.from != 0 && hour(to) != c.to {
-			t.Errorf("%s: %v %v %v", name, from, to, err)
+		if err != nil || hour(from) != c.from || hour(to) != c.to || gap != c.gap {
+			t.Errorf("%s: %v %v %v %v", name, from, to, gap, err)
 		}
-		if _, _, err := f.Shown(context.Background(), "o/r", 8, "h"); err == nil {
+		if _, _, _, err := f.Shown(context.Background(), "o/r", 8, "h"); err == nil {
 			t.Error("a timeline that can't be read")
 		}
 	}

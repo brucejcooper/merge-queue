@@ -62,7 +62,7 @@ func approves(rs []forge.Review, who, head string) bool {
 }
 
 // asShown: the merge of the first does what the pull request's diff showed whoever approved it (docs/design.md, D13). It does where
-//   - each of them approved it while the forge's timeline vouches that the diff shown was this commit's, against this branch; and
+//   - each of them approved it while the forge's timeline vouches that what it showed was this commit's diff, against this branch; and
 //   - the branch already stood, when that began, at the commit that git now merges the two from: that diff was from there too.
 //     Else that commit may have come in with another change, which this one had and undid before; the diff was from
 //     further back and couldn't say so, and the merge would undo it in the branch.
@@ -73,7 +73,7 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	from, to, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head)
+	from, to, gap, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head)
 	if err != nil {
 		return false, err
 	}
@@ -84,20 +84,23 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	b, blind := q.C.Branch, unseen(rs, e.Head, from, to)
 	var why string
 	switch {
+	case from.IsZero():
+		why = fmt.Sprintf("It was closed before its last push, or pointed at another branch than %s, or its newest commit came while it was closed. The forge doesn't say which commit's diff it showed then, or against what.", b)
+	case len(blind) > 0:
+		why = fmt.Sprintf("%s approved its newest commit after it had been closed and opened again. The forge doesn't say which commit's diff it showed then.", strings.Join(blind, " and "))
 	case base == "":
 		why = fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
-	case from.IsZero():
-		why = fmt.Sprintf("The last push that the forge noted didn't bring its newest commit, which came while it was closed; or it was pointed at %s only after that.", b)
-	case len(blind) > 0:
-		why = fmt.Sprintf("%s approved its newest commit when it had been closed and opened again since that came, or before the forge noted it. The forge doesn't say which commit's diff it showed then.", strings.Join(blind, " and "))
 	case at.Add(q.C.margin()).After(from):
 		why = fmt.Sprintf("Git merges it from %s, where %s was only from %s on, and its newest commit had come here by then, or within %s.", short(base), b, at.UTC().Format(time.RFC3339), q.C.margin())
 	default:
 		return true, nil
 	}
+	what := fmt.Sprintf("Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", b, b)
+	if gap { // for good: a push after it doesn't mend that
+		what = fmt.Sprintf("No push mends that here. So close this one, merge %s into the branch, see in the diff against %s that it changes what it is meant to and nothing else, and open another pull request from it, to be approved there for what it does.", b, b)
+	}
 	q.fail(ctx, 0, "failed", "what its merge does may not be what was shown when it was approved",
-		fmt.Sprintf("%s So another diff may have been approved than what the merge does. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. "+
-			"Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", why, b, b, b))
+		fmt.Sprintf("%s So another diff may have been approved than what the merge does. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. %s", why, b, what))
 	return false, nil
 }
 

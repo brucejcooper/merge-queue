@@ -1042,7 +1042,7 @@ func (x *fx) sent(n int64) {
 	x.t.Helper()
 	x.until(fmt.Sprintf("#%d gone", n), func() bool { _, ok := x.gone(n); return ok })
 	if g, _ := x.gone(n); g.Result != "failed" || !strings.Contains(g.Why, "may not be what was shown") || x.pull(n).Merged || x.queueStatus(n) != "failure" ||
-		!strings.Contains(x.comments(n), "Merge main into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against main") {
+		!strings.Contains(x.comments(n), "erge main into the branch") || !strings.Contains(x.comments(n), "see in the diff against main") {
 		x.t.Fatalf("%+v; comments: %s", g, x.comments(n))
 	}
 }
@@ -1143,7 +1143,7 @@ func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
 	x.pushed(p.Number)
 	x.schedule(p.Number)
 	x.sentBack(p.Number)
-	if c := x.comments(p.Number); !strings.Contains(c, "or it was pointed at main only after that") {
+	if c := x.comments(p.Number); !strings.Contains(c, "open another pull request from it") {
 		t.Fatal(c)
 	}
 }
@@ -1151,9 +1151,9 @@ func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
 // One was approved when its newest commit had come while it was closed, while the forge may still show the diff of the one before.
 // The commit is then brought to the forge's own copy, its approvals standing: replaced and brought back, which the forge notes; so
 // also one that was noted before, replaced by an honest one and brought back while it was closed; or, of that one, with nothing noted,
-// by a branch deleted and made again.
+// by a branch deleted and made again. Or whoever was shown it takes their time, and sends the approval when it has been noted.
 func TestOneApprovedOnAnotherCommitsDiffIsSentBack(t *testing.T) {
-	for _, how := range []string{"new", "brought back", "made again"} {
+	for _, how := range []string{"new", "brought back", "made again", "sent later"} {
 		t.Run(how, func(t *testing.T) { approvedOnAnother(t, how) })
 	}
 }
@@ -1196,7 +1196,7 @@ func approvedOnAnother(t *testing.T, how string) {
 	}
 	g.write("README.md", string(old))
 	hidden, already := g.git("rev-parse", "HEAD"), 0
-	if how != "new" {
+	if how == "brought back" || how == "made again" {
 		push(hidden)
 		noted(hidden, 1)
 		push(honest)
@@ -1217,7 +1217,9 @@ func approvedOnAnother(t *testing.T, how string) {
 	if s := x.shows(n); !slices.Equal(s, []string{"mine"}) {
 		t.Fatalf("its diff shows %v, or this shows nothing", s)
 	}
-	x.review("aae-review", n, "APPROVED", hidden, "ok")
+	if how != "sent later" {
+		x.review("aae-review", n, "APPROVED", hidden, "ok")
+	}
 	time.Sleep(1100 * time.Millisecond) // the timeline's order is by the second
 	if how == "made again" {
 		push("")
@@ -1234,17 +1236,16 @@ func approvedOnAnother(t *testing.T, how string) {
 		noted(hidden, already+2)
 	}
 	x.until("it is its head again", func() bool { return x.pull(n).Head == hidden })
+	if how == "sent later" {
+		x.review("aae-review", n, "APPROVED", hidden, "ok")
+	}
 	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
 	if ok, _ := x.q.C.weigh(rs, hidden); err != nil || !ok {
 		t.Fatalf("its approval doesn't stand, so this shows nothing: %+v %v", rs, err)
 	}
 	x.schedule(n)
 	x.sentBack(n)
-	why := "aae-review approved its newest commit when it had been closed and opened again"
-	if how == "made again" {
-		why = "The last push that the forge noted didn't bring its newest commit"
-	}
-	if c := x.comments(n); !strings.Contains(c, why) {
+	if c := x.comments(n); !strings.Contains(c, "It was closed before its last push") || !strings.Contains(c, "open another pull request from it") {
 		t.Fatal(c)
 	}
 }
@@ -1267,6 +1268,9 @@ func TestOneClosedAndOpenedAgainKeepsWhatWasApprovedBefore(t *testing.T) {
 		x.schedule(n)
 	}
 	x.sent(late)
+	if c := x.comments(late); !strings.Contains(c, "aae-review approved its newest commit after it had been closed and opened again") || !strings.Contains(c, "open another pull request from it") {
+		t.Fatal(c)
+	}
 	x.until("#keeps merged", func() bool { return x.pull(keeps).Merged })
 }
 

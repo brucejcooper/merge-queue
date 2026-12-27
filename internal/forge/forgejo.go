@@ -235,41 +235,50 @@ func (f *Forgejo) Scheduled(ctx context.Context, repo string, n int64) (on bool,
 	return on, by, at, nil
 }
 
-// Shown is from when to when the timeline vouches that the diff the forge shows of a pull request is that of this commit
-// against the branch it merges into; to is zero while it still does. From is when its last push was noted, if that is the
-// one that brought the commit (opening is a push too), and to is when it was closed after that. Else from is zero.
+// Shown is from when to when the timeline vouches that whoever was shown a pull request with this commit as its newest was
+// shown the diff of this commit, against the branch it merges into: from the first push that named it (opening is a push too) to
+// the closing after its last push. To is zero where there is none; from is zero where the timeline vouches for nothing. Gap says
+// that it was closed or pointed at another branch at some time: then no later push has the timeline vouch for it again.
 //
-// Out of that time the two can differ, and nothing says so. A push while it is closed isn't noted: the commit is its head
-// once it is open again, while the forge may show the diff of the one before; closed and opened once more, the forge may take
-// the commit up, and that isn't noted either. Pointed at another branch, its diff was another. The approvals stand through all of it.
-func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string) (from, to time.Time, err error) {
+// A push while it is closed isn't noted: the commit is its newest once it is open again, while the forge may show the diff
+// of the one before; and closed and opened once more, the forge may take the commit up, which isn't noted either. Pointed at another
+// branch, its diff was another. The approvals stand through all of it. And whoever was shown that may send their approval much
+// later, after a push that is noted: so a closing before the last push leaves nothing that can be told.
+func (f *Forgejo) Shown(ctx context.Context, repo string, n int64, commit string) (from, to time.Time, gap bool, err error) {
 	var evs []struct {
 		Type    string    `json:"type"`
 		Body    string    `json:"body"`
 		Created time.Time `json:"created_at"`
 	}
 	if err := f.call(ctx, "GET", fmt.Sprintf("/repos/%s/issues/%d/timeline", esc(repo), n), nil, &evs); err != nil {
-		return from, to, err
+		return from, to, false, err
 	}
+	newest, vouches := "", true
 	for _, e := range evs { // oldest first
 		switch e.Type {
 		case "change_target_branch":
-			from, to = time.Time{}, time.Time{}
+			gap, vouches = true, false
+		case "close":
+			if to.IsZero() {
+				gap, to = true, e.Created
+			}
 		case "pull_push":
-			from, to = time.Time{}, time.Time{}
+			vouches = vouches && !gap
 			var push struct {
 				Commits []string `json:"commit_ids"` // oldest first; of a forced one, what was and what is
 			}
-			if json.Unmarshal([]byte(e.Body), &push) == nil && len(push.Commits) > 0 && push.Commits[len(push.Commits)-1] == commit {
-				from = e.Created
+			if newest = ""; json.Unmarshal([]byte(e.Body), &push) == nil && len(push.Commits) > 0 {
+				newest = push.Commits[len(push.Commits)-1]
 			}
-		case "close":
-			if to.IsZero() {
-				to = e.Created
+			if from.IsZero() && slices.Contains(push.Commits, commit) {
+				from = e.Created
 			}
 		}
 	}
-	return from, to, nil
+	if !vouches || newest != commit {
+		return time.Time{}, time.Time{}, gap, nil
+	}
+	return from, to, gap, nil
 }
 
 // Review is a verdict on a pull request: an approval, or a request for changes.
