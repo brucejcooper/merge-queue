@@ -28,6 +28,7 @@ type Forge interface {
 	Pull(ctx context.Context, repo string, n int64) (forge.Pull, error)
 	Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error)
 	Shown(ctx context.Context, repo string, n int64, commit string, rs []forge.Review) (forge.Shown, error)
+	Yes(ctx context.Context, repo string, n int64, who string, rs []forge.Review) (string, time.Time, error)
 	Reviews(ctx context.Context, repo string, n int64) ([]forge.Review, error)
 	Statuses(ctx context.Context, repo, sha string) (map[string]forge.Status, error)
 	SetStatus(ctx context.Context, repo, sha string, s forge.Status) error
@@ -48,6 +49,8 @@ type Git interface {
 	Rev(ctx context.Context, ref string) (string, error)
 	Changes(ctx context.Context, sha string, paths []string) (bool, error)
 	Parted(ctx context.Context, on, head string) (base string, at time.Time, err error)
+	Same(ctx context.Context, base, commit, sha string, paths []string) (bool, error)
+	Bring(ctx context.Context, sha string) (bool, error)
 	Merge(ctx context.Context, on, head, message string) (sha, tree string, conflict bool, err error)
 	Push(ctx context.Context, sha, branch string) error
 	Delete(ctx context.Context, branch string) error
@@ -644,9 +647,19 @@ func (q *Queue) stopped(ctx context.Context, e Entry) (string, error) {
 		why = holds(against)
 	} else if !approved {
 		why = "its approval is no longer there"
-	} else if i := slices.IndexFunc(e.LetBy, func(by string) bool { return !approves(rs, by, e.Head) }); i >= 0 {
-		why = "it changes what only " + e.LetBy[i] + " lets in, and their approval is no longer there"
-	} else {
+	}
+	for _, by := range e.LetBy {
+		if approves(rs, by, e.Head) || why != "" {
+			continue
+		}
+		// It was let go on an earlier yes (stillYes), which is still that: nothing else of it has changed since.
+		if yes, _, err := q.F.Yes(ctx, q.C.Repo, e.Number, by, rs); err != nil {
+			return "", err
+		} else if yes == "" || yes == e.Head {
+			why = "it changes what only " + by + " lets in, and their approval is no longer there"
+		}
+	}
+	if why == "" {
 		return "", nil
 	}
 	if p, err := q.F.Pull(ctx, q.C.Repo, e.Number); err != nil || p.Merged {

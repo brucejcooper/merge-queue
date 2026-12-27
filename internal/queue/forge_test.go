@@ -153,9 +153,19 @@ func (x *fx) scheduleAs(who string, n int64) {
 
 // ask asks for a merge when checks succeed. While the forge still works out whether the pull
 // request merges (just opened, pushed, or pointed at another branch) it answers "try again later".
-func (x *fx) ask(who string, n int64) error {
+func (x *fx) ask(who string, n int64) error { return x.merge(who, n, "merge_when_checks_succeed") }
+
+// past merges one past the queue, as an administrator of the forge may.
+func (x *fx) past(n int64) {
+	x.t.Helper()
+	if err := x.merge("bruce", n, "force_merge"); err != nil {
+		x.t.Fatalf("#%d past the queue: %v", n, err)
+	}
+}
+
+func (x *fx) merge(who string, n int64, how string) error {
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		err := x.as[who].Raw(context.Background(), "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", "merge_when_checks_succeed": true}, nil)
+		err := x.as[who].Raw(context.Background(), "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, n), map[string]any{"Do": "merge", how: true}, nil)
 		if err == nil || !strings.Contains(err.Error(), "try again later") || time.Now().After(end) {
 			return err
 		}
@@ -865,6 +875,163 @@ func TestHerApprovalOfAnOlderCommitDoesntDo(t *testing.T) {
 	x.left(g, "kept")
 }
 
+// Her yes to what is there holds for as long as that is as she approved it, whatever else moves in the pull request, and
+// however often main is merged in or it is put on main anew.
+func TestHerEarlierYesHoldsWhileThatIsAsSheApprovedIt(t *testing.T) {
+	x := newFx(t)
+	x.moveMain(map[string]string{"kept/old.txt": "1\n"})
+	g := x.tree()
+	g.git("checkout", "-qb", "g")
+	g.write("kept/old.txt", "2\n")
+	g.write("more.txt", "1\n")
+	n := g.propose("g")
+	x.review("ann", n, "APPROVED", "", "yes")
+	x.mainGets("kept/new.txt", "of main's\n")
+	g.git("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+	g.write("more.txt", "2\n")
+	g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/g")
+	x.pushed(n)
+
+	// The commit that she saw is in no branch any more, and never came to the queue.
+	h := x.tree()
+	h.git("checkout", "-qb", "h")
+	h.write("keys", "h\n")
+	m := h.propose("h")
+	x.review("ann", m, "APPROVED", "", "yes")
+	h.git("commit", "-q", "--amend", "--date=2020-01-01T00:00:00Z", "-m", "h, said better")
+	h.git("push", "-qf", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/h")
+	x.pushed(m)
+
+	said := x.logged()
+	for _, n := range []int64{n, m} {
+		x.approve(n)
+		x.schedule(n)
+		x.until(fmt.Sprintf("#%d merged", n), func() bool { return x.pull(n).Merged })
+		if !strings.Contains(said.String(), fmt.Sprintf("#%d: ann's earlier yes holds", n)) {
+			t.Fatalf("#%d: %s", n, said)
+		}
+	}
+}
+
+// It doesn't where that is another now, or she isn't known to have seen it, or took it back.
+func TestHerEarlierYesDoesntHold(t *testing.T) {
+	type how = func(x *fx, g *tree, n int64)
+	var ahead int64
+	for name, c := range map[string]struct{ before, then, pushed how }{
+		"another word in it": {then: func(x *fx, g *tree, n int64) { g.write("kept/old.txt", "3\n") }},
+		"one of them by another name": {
+			before: func(x *fx, g *tree, n int64) { g.write("kept/zz.conf", "1\n") },
+			then: func(x *fx, g *tree, n int64) {
+				g.git("mv", "kept/zz.conf", "kept/zz.conf ")
+				g.git("commit", "-qm", "moved")
+			}},
+		"one more there": {then: func(x *fx, g *tree, n int64) { g.write("keys", "k\n") }},
+		"a link, and what it leads to is another": {
+			before: func(x *fx, g *tree, n int64) { g.link("kept/old.txt", "../more.txt") }},
+		"it undoes main's newer one, which its diff didn't show then": {
+			before: func(x *fx, g *tree, n int64) {
+				o := x.tree()
+				o.git("checkout", "-qb", "ahead")
+				o.write("kept/old.txt", "newer\n")
+				ahead = o.propose("ahead")
+				g.git("fetch", "-q", "origin", fmt.Sprintf("refs/pull/%d/head", ahead))
+				g.git("merge", "-q", "-s", "ours", "-m", "taken in", "FETCH_HEAD")
+			},
+			then: func(x *fx, g *tree, n int64) {
+				x.past(ahead)
+				g.git("fetch", "-q", "origin", "main")
+				g.git("merge", "-q", "-s", "ours", "-m", "main", "origin/main")
+			}},
+		"main has another of it": {then: func(x *fx, g *tree, n int64) {
+			x.mainGets("kept/old.txt", "main's\n")
+			g.git("fetch", "-q", "origin", "main")
+			g.git("merge", "-q", "-X", "ours", "-m", "main", "origin/main")
+		}},
+		"closed and opened again": {pushed: func(x *fx, g *tree, n int64) {
+			for _, state := range []string{"closed", "open"} {
+				x.state(n, state)
+			}
+		}},
+		"she took it back": {pushed: func(x *fx, g *tree, n int64) {
+			x.raw("bruce", "PUT", "/repos/"+x.repo+"/collaborators/ann", map[string]string{"permission": "admin"}, nil)
+			x.dismiss("ann", n)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newFx(t)
+			x.moveMain(map[string]string{"kept/old.txt": "1\n"})
+			g := x.tree()
+			g.git("checkout", "-qb", "g")
+			g.write("kept/old.txt", "2\n")
+			if c.before != nil {
+				c.before(x, g, 0)
+			}
+			n := g.propose("g")
+			x.review("ann", n, "APPROVED", "", "yes")
+			if c.then != nil {
+				c.then(x, g, n)
+			}
+			g.write("more.txt", "2\n")
+			g.git("push", "-q", x.url+"/aae-dev/"+x.name+".git", "HEAD:refs/heads/g")
+			x.pushed(n)
+			x.approve(n)
+			if c.pushed != nil {
+				c.pushed(x, g, n)
+			}
+			x.schedule(n)
+			x.until("#g gone", func() bool { _, ok := x.gone(n); return ok })
+			if g, _ := x.gone(n); g.Result != "failed" || x.pull(n).Merged || !strings.Contains(g.Why, "ann hasn't approved it") {
+				t.Fatalf("%+v; comments: %s", g, x.comments(n))
+			}
+		})
+	}
+}
+
+// Let go on an earlier yes, it is stopped as she takes that back.
+func TestHerEarlierYesTakenBackStopsOneLetGo(t *testing.T) {
+	x := newFx(t)
+	x.raw("bruce", "PUT", "/repos/"+x.repo+"/collaborators/ann", map[string]string{"permission": "admin"}, nil)
+	x.protect(map[string]any{"status_check_contexts": []string{"merge-queue", "slow"}}) // so that the forge doesn't merge it at once
+	g := x.pr("g", map[string]string{"kept/g.txt": "g\n"}, false)
+	x.review("ann", g, "APPROVED", "", "yes")
+	x.push(g, "g", "more.txt", "m\n")
+	x.approve(g)
+	x.schedule(g)
+	x.until("#g let go", func() bool { e, _ := x.entry(g); return !e.Released.IsZero() })
+	x.q.Tick(context.Background())
+	if _, in := x.entry(g); !in {
+		t.Fatalf("stopped, and her yes holds: %s", x.comments(g))
+	}
+	x.dismiss("ann", g)
+	x.until("#g stopped", func() bool { _, in := x.entry(g); return !in })
+	if left, _ := x.gone(g); !strings.Contains(left.Why, "only ann lets in") || x.pull(g).Merged {
+		t.Fatalf("%+v", left)
+	}
+}
+
+// mainGets: another change of a file goes in, past the queue.
+func (x *fx) mainGets(name, content string) {
+	x.t.Helper()
+	g := x.tree()
+	g.git("checkout", "-qb", "of-main")
+	g.write(name, content)
+	x.past(g.propose("of-main"))
+}
+
+// dismiss: who dismisses their own approvals.
+func (x *fx) dismiss(who string, n int64) {
+	x.t.Helper()
+	rs, err := x.as["bruce"].Reviews(context.Background(), x.repo, n)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.User == who {
+			x.raw(who, "POST", fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", x.repo, n, r.ID), map[string]string{"message": "not after all"}, nil)
+		}
+	}
+}
+
 // Taken back once it was let go, it stops it: the forge, which knows nothing of whose approval it needs, would merge it.
 func TestHerApprovalTakenBackStopsOneLetGo(t *testing.T) {
 	x := newFx(t)
@@ -982,6 +1149,17 @@ func (g *tree) gitAs(who string, args ...string) string {
 func (g *tree) write(name, content string) {
 	g.x.t.Helper()
 	if err := os.WriteFile(g.dir+"/"+name, []byte(content), 0o600); err != nil {
+		g.x.t.Fatal(err)
+	}
+	g.git("add", name)
+	g.git("commit", "-qm", name)
+}
+
+// link commits a link in a file's place.
+func (g *tree) link(name, to string) {
+	g.x.t.Helper()
+	os.Remove(g.dir + "/" + name)
+	if err := os.Symlink(to, g.dir+"/"+name); err != nil {
 		g.x.t.Fatal(err)
 	}
 	g.git("add", name)
@@ -1126,7 +1304,7 @@ func TestOneApprovedAgainstAnotherBranchIsSentBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.changes("newer", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": base64.StdEncoding.EncodeToString([]byte("NEW\n"))}})
-	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/1/merge", x.repo), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	x.past(1)
 	g.git("fetch", "-q", "origin")
 	g.git("checkout", "-qb", "undoes", "origin/main")
 	g.write("README.md", string(old))
@@ -1168,7 +1346,7 @@ func approvedOnAnother(t *testing.T, how string) {
 		t.Fatal(err)
 	}
 	x.changes("newer", []map[string]any{{"operation": "update", "path": "README.md", "sha": x.readme(), "content": base64.StdEncoding.EncodeToString([]byte("NEW\n"))}})
-	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/1/merge", x.repo), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	x.past(1)
 	g.git("fetch", "-q", "origin")
 	g.git("checkout", "-qb", "undoes", "origin/main")
 	g.write("mine", "m\n")
@@ -1487,7 +1665,7 @@ func TestAMergePastTheQueueIsSaidAndTheChecksStartAgain(t *testing.T) {
 	o := x.pr("o", map[string]string{"o.txt": "o\n"}, false)
 	x.until("k checking", func() bool { e, ok := x.entry(k); return ok && e.Trial != "" })
 	// bruce, an administrator of the forge, merges o past the rule (force_merge).
-	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, o), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	x.past(o)
 	x.until("k merged, on the new main", func() bool { return x.pull(k).Merged })
 	if !x.has(x.pull(k).MergeCommit, "o.txt") {
 		t.Fatal("k merged on the old main")
@@ -2233,7 +2411,7 @@ func TestOneLetGoStaysUntilItsStatusIsTakenBack(t *testing.T) {
 func (x *fx) moveMain(files map[string]string) {
 	x.t.Helper()
 	o := x.pr("o", files, false)
-	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", x.repo, o), map[string]any{"Do": "merge", "force_merge": true}, nil)
+	x.past(o)
 }
 
 // state closes a pull request, or opens it again.

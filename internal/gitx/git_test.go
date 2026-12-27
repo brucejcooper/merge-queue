@@ -184,3 +184,78 @@ func TestPartedIsWhereTheBranchStood(t *testing.T) {
 		t.Errorf("nothing in common: %q", base)
 	}
 }
+
+// A trial does the same to some files as an earlier commit did: by what git has of them, name and content, before and after.
+func TestSameIsByNameAndContent(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	// on: these files are changed on a commit; "": gone; "->x": a link to x.
+	on := func(at string, kv ...string) string {
+		t.Helper()
+		if at != "" {
+			git("checkout", "-q", "--detach", at)
+		}
+		for i := 0; i < len(kv); i += 2 {
+			p := filepath.Join(dir, kv[i])
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := os.RemoveAll(p)
+			if to, link := strings.CutPrefix(kv[i+1], "->"); link {
+				err = os.Symlink(to, p)
+			} else if to != "" {
+				err = os.WriteFile(p, []byte(to), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		git("add", "-A")
+		git("commit", "-qm", "x", "--allow-empty")
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "-q", "-b", "main")
+	root := on("", "kept/a", "1", "kept/b", "1", "code", "1", "line", "->code")
+	g := &Git{Dir: dir, Name: "t", Email: "t@t"}
+	ctx := context.Background()
+	yes := []string{"kept/a", "2", "kept/z", "2", "code", "2"}
+	approved, linked := on(root, yes...), on(root, "kept/a", "->../code")
+	for name, c := range map[string]struct {
+		main, head, yes string
+		same            bool
+	}{
+		"as it was":                               {root, approved, approved, true},
+		"more beside it":                          {root, on(approved, "code", "3", "keptby", "x"), approved, true},
+		"main has more, of the folder too":        {on(root, "kept/b", "main's", "new", "x"), on(approved, "code", "3"), approved, true},
+		"main has one of them by now":             {on(root, "kept/z", "2"), approved, approved, true},
+		"main has another of one, the head too":   {on(root, "kept/a", "0"), on(on(root, "kept/a", "0"), yes...), approved, false},
+		"main has one, which it takes out again":  {on(root, "kept/z", "2"), on(on(root, "kept/z", "2"), "kept/a", "2", "kept/z", ""), approved, false},
+		"main has another of one, it leaves that": {on(root, "kept/z", "3"), on(on(root, "kept/z", "3"), "kept/a", "2"), approved, false},
+		"another word":                            {root, on(approved, "kept/a", "3"), approved, false},
+		"one more":                                {root, on(approved, "kept/c", "x"), approved, false},
+		"one gone":                                {root, on(approved, "kept/b", ""), approved, false},
+		"one not changed any more":                {root, on(approved, "kept/a", "1"), approved, false},
+		"the last by another name, a space more":  {root, on(approved, "kept/z", "", "kept/z ", "2"), approved, false},
+		"by another name, a line more":            {root, on(approved, "kept/z", "", "kept/z\n", "2"), approved, false},
+		"a link":                                  {root, on(linked, "code", "3"), linked, false},
+	} {
+		sha, _, conflict, err := g.Merge(ctx, c.main, c.head, "trial")
+		if err != nil || conflict {
+			t.Fatal(name, conflict, err)
+		}
+		if same, err := g.Same(ctx, root, c.yes, sha, []string{"kept"}); err != nil || same != c.same {
+			t.Errorf("%s: %v, %v", name, same, err)
+		}
+	}
+	if _, err := g.Same(ctx, root, approved, strings.Repeat("0", 40), []string{"kept"}); err == nil {
+		t.Error("a trial that isn't there does the same, it says")
+	}
+}

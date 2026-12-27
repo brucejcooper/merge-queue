@@ -181,6 +181,9 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 	push := func(hour int, commits ...string) string {
 		return at(hour, "pull_push", `{"is_force_push":false,"commit_ids":["`+strings.Join(commits, `","`)+`"]}`)
 	}
+	forced := func(hour int, was, is string) string {
+		return at(hour, "pull_push", fmt.Sprintf(`{"is_force_push":true,"commit_ids":[%q,%q]}`, was, is))
+	}
 	shut := at(3, "close", "") + "," + at(3, "reopen", "")
 	sent := func(id int64) string {
 		return fmt.Sprintf(`{"type":"review","review_id":%d,"created_at":"2026-12-20T12:00:00+08:00"}`, id)
@@ -202,6 +205,7 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 		"opened with it":                      {[]string{push(1, "a", "h"), sent(6)}, 1, false, "bob"},
 		"pushed later":                        {[]string{push(1, "a"), sent(4), push(2, "b", "h"), sent(6)}, 2, false, "bob"},
 		"a push on top":                       {[]string{push(1, "h", "a"), sent(3)}, 0, false, ""},
+		"named only as it was replaced":       {[]string{push(1, "a"), forced(2, "h", "twin"), sent(3), forced(3, "twin", "h"), sent(6)}, 3, false, "bob"},
 		"replaced":                            {[]string{push(1, "h"), sent(3), push(2, "h", "twin")}, 0, false, ""},
 		"replaced and brought back":           {[]string{push(1, "h"), sent(1), push(2, "h", "twin"), dismissed(1), push(3, "twin", "h"), sent(3)}, 1, false, "ann"},
 		"brought back, not approved again":    {[]string{push(1, "h"), sent(1), push(2, "h", "twin"), dismissed(1), push(3, "twin", "h")}, 1, false, ""},
@@ -239,6 +243,51 @@ func TestShownIsWhatTheTimelineVouchesFor(t *testing.T) {
 		}
 		if _, err := f.Shown(context.Background(), "o/r", 8, "h", rs); err == nil {
 			t.Error("a timeline that can't be read")
+		}
+	}
+}
+
+// The commit of somebody's last word, where that is a yes they haven't taken back: what a push does to it on the forge is no word of theirs.
+func TestYesIsTheirLastWord(t *testing.T) {
+	at := func(hour int, what, more string) string {
+		return fmt.Sprintf(`{"type":%q,"created_at":"2026-12-20T%02d:00:00Z"%s}`, what, hour, more)
+	}
+	push := func(hour int, forced bool, commits ...string) string {
+		return at(hour, "pull_push", fmt.Sprintf(`,"body":%q`, fmt.Sprintf(`{"is_force_push":%v,"commit_ids":["%s"]}`, forced, strings.Join(commits, `","`))))
+	}
+	sent := func(id int) string { return at(5, "review", fmt.Sprintf(`,"review_id":%d`, id)) }
+	dismissed := func(id int, by string) string {
+		return at(6, "dismiss_review", fmt.Sprintf(`,"review_id":%d,"user":{"login":%q}`, id, by))
+	}
+	rs := []Review{{ID: 1, User: "Ann", Approves: true, Commit: "a", Gone: true}, {ID: 2, User: "ann", Commit: "a"}, {ID: 3, User: "ann", Approves: true, Commit: "b"}, {ID: 4, User: "bob", Approves: true, Commit: "b"}}
+	for name, c := range map[string]struct {
+		timeline []string
+		commit   string
+		from     int
+	}{
+		"dismissed by a push":                  {[]string{push(1, false, "x", "a"), sent(1), push(2, false, "b"), dismissed(1, "dev"), sent(4)}, "a", 1},
+		"another later":                        {[]string{push(1, false, "a"), sent(1), push(2, false, "b"), dismissed(1, "dev"), sent(3)}, "b", 2},
+		"a comment later":                      {[]string{push(1, false, "a"), sent(1), sent(9)}, "a", 1},
+		"asked again":                          {[]string{push(1, false, "a"), sent(1), at(6, "review_request", `,"assignee":{"login":"ann"}`)}, "a", 1},
+		"taken back":                           {[]string{push(1, false, "a"), sent(1), dismissed(1, "ann")}, "", 0},
+		"taken back, by whom isn't said":       {[]string{push(1, false, "a"), sent(1), dismissed(1, "")}, "", 0},
+		"changes asked for since":              {[]string{push(1, false, "a"), sent(1), sent(2)}, "", 0},
+		"changes asked for before":             {[]string{push(1, false, "a"), sent(2), sent(1)}, "a", 1},
+		"only somebody else's":                 {[]string{push(1, false, "b"), sent(4)}, "", 0},
+		"replaced by force":                    {[]string{push(1, false, "a"), sent(1), push(2, true, "a", "b"), dismissed(1, "dev")}, "a", 1},
+		"named only as it was replaced":        {[]string{push(1, false, "x"), sent(1), push(2, true, "a", "b")}, "", 0},
+		"and brought back, no yes given since": {[]string{push(1, false, "x"), sent(1), push(2, true, "a", "b"), push(3, true, "b", "a")}, "", 0},
+		"closed and opened again":              {[]string{push(1, false, "a"), sent(1), at(6, "close", ""), at(6, "reopen", "")}, "", 0},
+		"pointed at another branch":            {[]string{push(1, false, "a"), at(2, "change_target_branch", ""), sent(1)}, "", 0},
+	} {
+		f := &Forgejo{Token: "tk", URL: server(t, map[string]string{"/api/v1/repos/o/r/issues/7/timeline": "[" + strings.Join(c.timeline, ",") + "]"}).URL}
+		commit, from, err := f.Yes(context.Background(), "o/r", 7, "ann", rs)
+		hour := 0
+		if !from.IsZero() {
+			hour = from.UTC().Hour()
+		}
+		if err != nil || commit != c.commit || hour != c.from {
+			t.Errorf("%s: %q from %d, %v", name, commit, hour, err)
 		}
 	}
 }
