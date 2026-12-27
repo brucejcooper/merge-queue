@@ -1619,6 +1619,33 @@ func TestARequestForChangesStopsOneLetGo(t *testing.T) {
 	}
 }
 
+// Asking whoever approved it for their review again takes their approval back on the forge, which merges it no more. It
+// leaves then, from its place or let go already, and those behind it needn't wait for the forge's time to run out.
+func TestAnApprovalTakenBackByAskingAgain(t *testing.T) {
+	for _, c := range []struct {
+		name, status string
+		letGo        bool
+	}{{"in its place", "pending", false}, {"let go", "failure", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newFx(t)
+			x.blocks(false) // so that the forge doesn't merge it at once
+			x.q.C.Release = time.Hour
+			r := x.pr("r", map[string]string{"r.txt": "r\n"}, false)
+			x.review("ann", r, "REQUEST_CHANGES", "", "not like this")
+			x.push(r, "r", "mended.txt", "mended\n")
+			x.approve(r)
+			x.schedule(r)
+			x.until("#r in", func() bool { e, in := x.entry(r); return in && (!c.letGo || !e.Released.IsZero()) })
+			x.raw("aae-dev", "POST", fmt.Sprintf("/repos/%s/pulls/%d/requested_reviewers", x.repo, r), map[string]any{"reviewers": []string{"aae-review"}}, nil)
+			x.until("#r out", func() bool { _, in := x.entry(r); return !in })
+			st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(r).Head)
+			if s := st["merge-queue"]; err != nil || s.State != c.status || !strings.Contains(s.Description, "its approval is no longer there") || x.pull(r).Merged {
+				t.Fatalf("%+v %v", s, err)
+			}
+		})
+	}
+}
+
 // deaf is a forge that takes no status but success while it is on.
 type deaf struct {
 	Forge
