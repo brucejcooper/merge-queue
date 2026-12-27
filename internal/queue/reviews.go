@@ -107,13 +107,18 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	default:
 		return true, nil
 	}
-	what := fmt.Sprintf("Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", b, b)
-	if s.Gap { // for good: a push after it doesn't mend that
-		what = fmt.Sprintf("No push mends that here. So close this one, merge %s into the branch, see in the diff against %s that it changes what it is meant to and nothing else, and open another pull request from it, to be approved there for what it does.", b, b)
-	}
 	q.fail(ctx, 0, "failed", "what its merge does may not be what was shown when it was approved",
-		fmt.Sprintf("%s So another diff may have been approved than what the merge does. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. %s", why, b, what))
+		fmt.Sprintf("%s So another diff may have been approved than what the merge does. If this branch holds an older state of something that %s has, that diff didn't show it, and the merge would put it back, with no conflict. %s", why, b, q.anew(s.Gap)))
 	return false, nil
+}
+
+// anew is what to do for a diff that the forge vouches for (forge.Shown): a push, or, with a gap in its record, another pull request.
+func (q *Queue) anew(gap bool) string {
+	b := q.C.Branch
+	if gap { // for good: a push after it doesn't mend that
+		return fmt.Sprintf("No push mends that here. So close this one, merge %s into the branch, see in the diff against %s that it changes what it is meant to and nothing else, and open another pull request from it, to be approved there for what it does.", b, b)
+	}
+	return fmt.Sprintf("Merge %s into the branch (if there is nothing to merge, make an empty commit: git commit --allow-empty), see in the diff against %s that it changes what it is meant to and nothing else, and push: the new commit is then approved for what it does.", b, b)
 }
 
 // guarded: the first, passed, may be let go for all that Guards says. What it changes at their paths is read from its

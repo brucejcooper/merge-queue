@@ -168,6 +168,7 @@ type Entry struct {
 	Tree     string    `json:"tree,omitempty"`    // the trial's tree
 	OnTree   string    `json:"on_tree,omitempty"` // the tree it was made on
 	Pushed   time.Time `json:"pushed,omitempty"`
+	Untaken  time.Time `json:"untaken,omitempty"` // since when the forge's own copy of it was seen at another commit than Head (untaken)
 	Retried  bool      `json:"retried,omitempty"` // its check was started again once for want of a result
 	Passed   bool      `json:"passed,omitempty"`
 	Held     string    `json:"held,omitempty"`     // what went wrong with its trial, while one ahead that is in it hasn't passed (held)
@@ -219,6 +220,10 @@ const goneKept = 50
 
 // releaseWait is how long the forge may take to merge one whose status says it passed.
 const releaseWait = 15 * time.Minute
+
+// takenWait is how long the forge may take to bring its own copy of a pull request to its newest commit: after a push
+// a second or two. Nothing behind it is tried meanwhile.
+const takenWait = time.Minute
 
 // partedMargin: the forge dates a merge, and the branch has it up to 5 s later; of 1,000 honest merges the one
 // quickest after the merge that it had taken in came 12 s after (AAE t-4757, 2026-12-27).
@@ -818,8 +823,14 @@ func (q *Queue) trials(ctx context.Context) error {
 			return nil
 		}
 		if h, err := q.G.Rev(ctx, gitx.PullHead(e.Number)); err != nil || h != e.Head {
-			continue // its head moved: the next look takes it out
+			if out, err := q.untaken(ctx, i, h); err != nil {
+				return err
+			} else if out {
+				i--
+			}
+			continue
 		}
+		e.Untaken = time.Time{}
 		var ahead []string
 		for _, x := range q.s.Entries[:i] {
 			ahead = append(ahead, fmt.Sprintf("#%d", x.Number))
@@ -865,6 +876,30 @@ func (q *Queue) trials(ctx context.Context) error {
 		q.logf("#%d's trial %s on %s pushed; checked in #%d", e.Number, short(sha), what, e.Check)
 	}
 	return nil
+}
+
+// untaken: the forge's own copy of entry i (refs/pull/N/head), which its trial is made from, is at the commit had ("": there is none),
+// not at its head. Its head has just moved, and the next look takes it out; or the forge is still taking the push in; or
+// it never will, since it was pushed to while it was closed, or the forge failed at it: then it leaves, once its time is up, since
+// nothing behind it can be tried while it stays. It answers whether it is out.
+func (q *Queue) untaken(ctx context.Context, i int, had string) (bool, error) {
+	e := &q.s.Entries[i]
+	if e.Untaken.IsZero() {
+		e.Untaken = q.now()
+	}
+	if q.now().Sub(e.Untaken) < takenWait {
+		return false, nil
+	}
+	s, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head, nil) // only for whether a push mends it
+	if err != nil {
+		return false, err
+	}
+	at := "is still at " + short(had)
+	if had == "" {
+		at = "isn't there"
+	}
+	return q.fail(ctx, i, "failed", "the forge hasn't taken in its newest commit",
+		fmt.Sprintf("Its newest commit is %s, but the forge's own copy of it (refs/pull/%d/head), which is what is checked and shown, %s. A push while it is closed does that. %s", short(e.Head), e.Number, at, q.anew(s.Gap))), nil
 }
 
 // limit is how long a check may give no result.

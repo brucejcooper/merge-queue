@@ -52,7 +52,8 @@ inside a batch could not be traced to its own merge.
   front and passed. Nobody pushes to the branch, administrators included; the merge button
   refuses everybody until then.
 - **REQ-7 It can't get stuck.** A check that doesn't report in time is run once more, then
-  treated as failed and said. The queue is kept on disk and goes on after a restart. It works
+  treated as failed and said. One that can't be tried, since the forge never took its newest commit
+  in, leaves within minutes and is told what to do: it doesn't hold up those behind it. The queue is kept on disk and goes on after a restart. It works
   while AAE is down: it is a service of its own.
 - **REQ-8 It can be seen.** A page shows each queue in order, and what each in it is doing,
   and the last that left it, with why.
