@@ -68,7 +68,7 @@ func stillOf(r forge.Review, head string) bool {
 }
 
 // asShown: the merge of the first does what the pull request's diff showed whoever approved it (docs/design.md, D13). It does where
-//   - each of them approved it while the forge's timeline vouches that what it showed was this commit's diff, against this branch; and
+//   - the forge's timeline vouches that what each of them was shown was this commit's diff, against this branch; and
 //   - the branch already stood, when that began, at the commit that git now merges the two from: that diff was from there too.
 //     Else that commit may have come in with another change, which this one had and undid before; the diff was from
 //     further back and couldn't say so, and the merge would undo it in the branch.
@@ -83,23 +83,23 @@ func (q *Queue) asShown(ctx context.Context, e *Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	s, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head, rs)
+	var stand []int64
+	for _, r := range rs {
+		if r.Approves && !r.Gone && stillOf(r, e.Head) {
+			stand = append(stand, r.ID)
+		}
+	}
+	s, err := q.F.Shown(ctx, q.C.Repo, e.Number, e.Head, stand)
 	if err != nil {
 		return false, err
 	}
 	b := q.C.Branch
-	var blind []string // whose approval stands, and who never saw what it is of. That they did counts also where their next has taken its place: AAE's judge posts as its reviewer
-	for _, r := range rs {
-		if r.Approves && !r.Gone && stillOf(r, e.Head) && !s.Saw[strings.ToLower(r.User)] {
-			blind = append(blind, r.User)
-		}
-	}
 	var why string
 	switch {
+	case s.Gap:
+		why = fmt.Sprintf("It was closed for a time, or pointed at another branch than %s. The forge doesn't say which commit's diff it has shown since, or against what.", b)
 	case s.From.IsZero():
-		why = fmt.Sprintf("It was closed before its last push, or pointed at another branch than %s, or its newest commit came while it was closed. The forge doesn't say which commit's diff it showed then, or against what.", b)
-	case len(blind) > 0:
-		why = fmt.Sprintf("%s approved its newest commit after it had been closed and opened again. The forge doesn't say which commit's diff it showed then.", strings.Join(blind, " and "))
+		why = "The forge doesn't say that its newest commit had come when it was approved."
 	case base == "":
 		why = fmt.Sprintf("It shares commits with %s that came in there with another change, or has taken %s in more than once with another in between, so what git merges it from isn't one place where %s itself has stood.", b, b, b)
 	case at.Add(q.C.margin()).After(s.From):
