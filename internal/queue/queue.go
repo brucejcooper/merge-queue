@@ -27,7 +27,7 @@ type Forge interface {
 	OpenPulls(ctx context.Context, repo, base string) ([]forge.Pull, error)
 	Pull(ctx context.Context, repo string, n int64) (forge.Pull, error)
 	Scheduled(ctx context.Context, repo string, n int64) (bool, string, time.Time, error)
-	Shown(ctx context.Context, repo string, n int64, commit string, rs []forge.Review) (forge.Shown, error)
+	Shown(ctx context.Context, repo string, n int64, commit string, approvals []int64) (forge.Shown, error)
 	Yes(ctx context.Context, repo string, n int64, who string, rs []forge.Review) (string, time.Time, error)
 	Reviews(ctx context.Context, repo string, n int64) ([]forge.Review, error)
 	Statuses(ctx context.Context, repo, sha string) (map[string]forge.Status, error)

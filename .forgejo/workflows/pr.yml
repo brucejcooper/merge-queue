@@ -12,6 +12,8 @@ name: pr
 on:
   pull_request_target:
     branches: [main]
+    # assigned: how AAE has a failed check run again (its rerun_checks), as the forge has no call for that.
+    types: [opened, reopened, synchronize, assigned]
 
 # A newer commit ends the check of the one before.
 concurrency:
