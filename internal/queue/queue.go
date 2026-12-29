@@ -421,6 +421,10 @@ func (q *Queue) tick(ctx context.Context) error {
 					Status: &forge.Status{Context: c.Context, State: "pending", Description: "left the merge queue: " + why, TargetURL: c.Page}})
 			}
 			if q.takeBack(ctx, i, why) {
+				if p.State == "open" && p.Head != e.Head { // the forge's page shows the newest commit, with the old request and maybe the old approval
+					q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("what #%d needs", e.Number), Number: e.Number, Head: p.Head,
+						Status: &forge.Status{Context: c.Context, State: "pending", Description: "not in the queue, since its branch moved: approve this commit, cancel the auto merge and ask for it again", TargetURL: c.Page}})
+				}
 				q.leave(ctx, i, Gone{Result: "left", Why: why})
 				i--
 			} else {

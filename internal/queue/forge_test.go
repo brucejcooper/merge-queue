@@ -494,6 +494,13 @@ func TestAPushInTheQueueEndsItsRequest(t *testing.T) {
 	x.until("#p in", func() bool { _, ok := x.entry(p); return ok })
 	x.push(p, "p", "more.txt", "more\n")
 	x.until("#p out", func() bool { _, ok := x.gone(p); return ok })
+	if err := x.q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := x.as["bruce"].Statuses(context.Background(), x.repo, x.pull(p).Head) // said where whoever pushed looks: on the new commit
+	if s := st["merge-queue"]; err != nil || s.State != "pending" || !strings.Contains(s.Description, "approve this commit, cancel the auto merge and ask for it again") {
+		t.Fatalf("its new commit's status: %+v (%v)", s, err)
+	}
 	x.approve(p)
 	x.staysOut(p)
 	x.again(p)
@@ -2145,7 +2152,7 @@ func TestOneWhoseApprovalIsOfAnOlderCommitIsToldSo(t *testing.T) {
 	if strings.Count(c, said) != 1 || !strings.Contains(c, "aae-review approved "+short(old)) || !strings.Contains(c, short(head)) {
 		t.Fatalf("said: %s", c)
 	}
-	if s := x.queueStatus(u); s != "failure" {
+	if s := x.queueStatus(u); s != "pending" {
 		t.Fatalf("its status: %q", s)
 	}
 	x.approve(u)
@@ -2157,6 +2164,36 @@ func TestOneWhoseApprovalIsOfAnOlderCommitIsToldSo(t *testing.T) {
 	}
 	if c := x.comments(never); strings.Contains(c, said) {
 		t.Fatalf("told, with no merge asked for: %s", c)
+	}
+}
+
+// Where the approval of an older commit isn't what it lacks, nobody is told that it is.
+func TestOnlyOneThatLacksAnApprovalIsToldSo(t *testing.T) {
+	x := newFx(t)
+	x.q.C.ApproveIn = time.Millisecond
+	// Its newest commit was approved, and that was taken back.
+	back := x.pr("back", map[string]string{"b.txt": "b\n"}, false)
+	x.push(back, "back", "more.txt", "more\n")
+	x.approve(back)
+	x.raw("bruce", "POST", fmt.Sprintf("/repos/%s/pulls/%d/requested_reviewers", x.repo, back), map[string]any{"reviewers": []string{"aae-review"}}, nil)
+	// Whoever approved an older one has asked for changes since.
+	no := x.pr("no", map[string]string{"n.txt": "n\n"}, false)
+	x.review("aae-review", no, "REQUEST_CHANGES", "", "not like this")
+	x.push(no, "no", "mend.txt", "mend\n")
+	x.schedule(back)
+	x.schedule(no)
+	for range 3 {
+		if err := x.q.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []int64{back, no} {
+		if _, in := x.entry(n); in {
+			t.Errorf("#%d joined", n)
+		}
+		if c := x.comments(n); strings.Contains(c, "needs an approval") {
+			t.Errorf("#%d: %s", n, c)
+		}
 	}
 }
 

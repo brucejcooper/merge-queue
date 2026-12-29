@@ -261,13 +261,24 @@ func (q *Queue) unmerged(ctx context.Context, e Entry) (string, string) {
 const unapprovedWait = time.Minute
 
 // sayUnapproved says on a pull request whose merge is asked for that it isn't in the queue, for its approval is of an older
-// commit. The forge says nothing of that: after a push that merges its branch in, it may show the old approval as if it
+// commit. Not where an approver's last word was a request for changes. The status waits, as the pull request does: nothing failed.
+// The forge says nothing of that: after a push that merges its branch in, it may show the old approval as if it
 // counted, and its page only waits for the queue's status (docs/design.md, D14). One that no approver ever approved is left
 // alone: there the forge's page says what is missing. Once for each commit and time that its merge is asked for.
 func (q *Queue) sayUnapproved(ctx context.Context, p forge.Pull, asked time.Time, rs []forge.Review) {
+	last := map[string]forge.Review{} // each approver's last word, dismissed (by a push) or not
+	for _, r := range rs {
+		if !slices.ContainsFunc(q.C.Approvers, func(a string) bool { return strings.EqualFold(a, r.User) }) {
+			continue
+		}
+		if r.Approves && r.Commit == p.Head {
+			return // it was approved, and that was taken back, or isn't enough: not what this says
+		}
+		last[strings.ToLower(r.User)] = r
+	}
 	var old *forge.Review
-	for _, r := range rs { // the last, dismissed by a push or not
-		if r.Approves && r.Commit != p.Head && slices.ContainsFunc(q.C.Approvers, func(a string) bool { return strings.EqualFold(a, r.User) }) {
+	for _, r := range last {
+		if r.Approves && (old == nil || r.ID > old.ID) {
 			old = &r
 		}
 	}
@@ -278,7 +289,7 @@ func (q *Queue) sayUnapproved(ctx context.Context, p forge.Pull, asked time.Time
 	// The comment before the status, as in say.
 	if err := q.F.Comment(ctx, q.C.Repo, p.Number, fmt.Sprintf("**Not in the merge queue: its newest commit, %s, needs an approval.**\n\n"+
 		"%s approved %s, an older commit. The page may still show that approval, but only one of the newest commit counts. "+
-		"Approve this commit and it joins by itself: its merge is asked for already. Updating the branch again would take another approval, and isn't needed: the queue checks it on the newest %s.",
+		"Once this commit is approved it joins by itself: its merge is asked for already. Updating the branch again would take another approval, and isn't needed: the queue checks it on the newest %s.",
 		short(p.Head), old.User, short(old.Commit), q.C.Branch)); err != nil {
 		q.logf("#%d: can't comment: %v", p.Number, err)
 		return // said at a later look
@@ -288,5 +299,5 @@ func (q *Queue) sayUnapproved(ctx context.Context, p forge.Pull, asked time.Time
 	}
 	q.s.Told[key] = true
 	q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("that #%d needs an approval", p.Number), Number: p.Number, Head: p.Head,
-		Status: &forge.Status{Context: q.C.Context, State: "failure", Description: "not in the queue: its newest commit needs an approval", TargetURL: q.C.Page}})
+		Status: &forge.Status{Context: q.C.Context, State: "pending", Description: "not in the queue: its newest commit needs an approval", TargetURL: q.C.Page}})
 }
