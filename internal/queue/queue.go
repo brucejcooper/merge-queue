@@ -72,6 +72,7 @@ type Config struct {
 	Timeout   time.Duration `json:"-"`         // how long a trial's check may give no result
 	Release   time.Duration `json:"-"`         // how long the forge may take to merge one let go; 0: releaseWait
 	Margin    time.Duration `json:"-"`         // how long before a commit came the branch must have stood where they part; 0: partedMargin (design.md D13)
+	ApproveIn time.Duration `json:"-"`         // how long one may lack its approval before that is said; 0: unapprovedWait
 	Context   string        `json:"context"`   // the queue's own status: merge-queue
 	Tell      string        `json:"tell"`      // who is told of what went round the queue
 	Page      string        `json:"page"`      // the queue's page, for links
@@ -107,6 +108,13 @@ func (c Config) margin() time.Duration {
 		return partedMargin
 	}
 	return c.Margin
+}
+
+func (c Config) approveIn() time.Duration {
+	if c.ApproveIn == 0 {
+		return unapprovedWait
+	}
+	return c.ApproveIn
 }
 
 // sound: the queue holds something back. With no Checks every trial passes unchecked, and with no Approvals one that
@@ -204,7 +212,7 @@ type State struct {
 	Entries  []Entry              `json:"entries"`
 	Gone     []Gone               `json:"gone"`
 	Failed   map[string]time.Time `json:"failed,omitempty"` // number@head: when it failed; it joins again only when asked again after
-	Told     map[string]bool      `json:"told,omitempty"`   // the requests for changes said on their pull requests, once each (sayAgainst)
+	Told     map[string]bool      `json:"told,omitempty"`   // what was said on pull requests that don't join, once each (sayAgainst, sayUnapproved)
 	Untold   []Notice             `json:"untold,omitempty"` // what is still to be said on the forge, oldest first
 	Rule     string               `json:"rule,omitempty"`   // the branch's protection, as last seen (forge.Rule.String)
 }
@@ -487,6 +495,7 @@ func (q *Queue) tick(ctx context.Context) error {
 			continue
 		}
 		if !approved {
+			q.sayUnapproved(ctx, p, at, rs)
 			continue
 		}
 		join = append(join, cand{p, by, at})

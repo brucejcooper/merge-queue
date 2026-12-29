@@ -265,6 +265,13 @@ that left, with why.
   it conflicts, or comes out otherwise, for most of them. AAE's boundary asks the same before one joins, so few spend a check on it.
   *What it rests on:* what is on the branch's line was put there by the forge, as it merged. A fast-forward or a rebase asked for by a person puts commits there with the dates that their author wrote. The forge's times are whole seconds: what falls in the very second of an approval isn't told from what came before it.
 
+- **D14 One whose approval is of an older commit is told so** (Bruce, 2026-12-29, AAE's #2062). Their approved pull request had its
+  branch updated from the forge's page. The forge went on showing the approval, its page waited for `merge-queue`, and the queue,
+  which wants an approval of the newest commit, left it out with no word. So where the merge has been asked for longer than a minute
+  (`unapprovedWait`: many ask first and approve next) and an approver approved only an older commit, a comment says which commit
+  needs an approval and the status is `failure`, once for each commit and asking. The approval alone then lets it join.
+  One that no approver ever approved is left alone: the forge's page says that itself.
+
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 
 - With `merge-queue` required, `apply_to_admins` and push off: a merging account's merge is

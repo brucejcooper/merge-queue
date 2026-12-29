@@ -2107,6 +2107,59 @@ func TestAMendSettlesARequestForChanges(t *testing.T) {
 	}
 }
 
+// Its branch updated from main, one keeps its approval on the forge's page, and the queue wants one of the new commit: that is
+// said, once, after a while, and the approval alone then lets it in (Bruce's #2062 of AAE, 2026-12-29: nothing said why it waited).
+func TestOneWhoseApprovalIsOfAnOlderCommitIsToldSo(t *testing.T) {
+	x := newFx(t)
+	u := x.pr("u", map[string]string{"u.txt": "u\n"}, false)
+	never := x.pr("never", map[string]string{"n.txt": "n\n"}, false)
+	x.mainGets("other.txt", "other\n")
+	old := x.pull(u).Head
+	x.raw("aae-dev", "POST", fmt.Sprintf("/repos/%s/pulls/%d/update", x.repo, u), map[string]any{}, nil)
+	x.pushed(u)
+	head := x.pull(u).Head
+	if head == old {
+		t.Fatal("the update made no commit")
+	}
+	x.schedule(u)
+	looks := func() {
+		t.Helper()
+		for range 3 {
+			if err := x.q.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if e, in := x.entry(u); in {
+				t.Fatalf("it joined, with no approval of %s: %+v", head, e)
+			}
+		}
+	}
+	const said = "Not in the merge queue: its newest commit"
+	x.q.C.ApproveIn = time.Hour
+	looks()
+	if c := x.comments(u); strings.Contains(c, said) {
+		t.Fatalf("said at once: %s", c)
+	}
+	x.q.C.ApproveIn = time.Millisecond
+	looks()
+	c := x.comments(u)
+	if strings.Count(c, said) != 1 || !strings.Contains(c, "aae-review approved "+short(old)) || !strings.Contains(c, short(head)) {
+		t.Fatalf("said: %s", c)
+	}
+	if s := x.queueStatus(u); s != "failure" {
+		t.Fatalf("its status: %q", s)
+	}
+	x.approve(u)
+	x.until("#u merged", func() bool { return x.pull(u).Merged })
+	// One whose merge nobody asked for is told nothing.
+	x.push(never, "never", "more.txt", "more\n")
+	if err := x.q.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c := x.comments(never); strings.Contains(c, said) {
+		t.Fatalf("told, with no merge asked for: %s", c)
+	}
+}
+
 // Of the newest commit, a request for changes holds it, whoever else approves that commit. It is
 // said whose it is, once for each asking; the same person's approval lets it join by itself.
 func TestARequestForChangesHoldsItsCommit(t *testing.T) {

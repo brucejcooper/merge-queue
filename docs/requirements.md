@@ -12,7 +12,8 @@ inside a batch could not be traced to its own merge.
   forge. That is how a person, Renovate and AAE's boundary all join; the queue reads the forge,
   not anybody's tasks. Nothing is checked before it is in the queue. An ask is for the commit it
   was made for, into the branch it was made for: after a push, its merge must be asked for again,
-  because whoever let the one before go hasn't seen the new one.
+  because whoever let the one before go hasn't seen the new one. One whose merge is asked for and that only lacks an approval of
+  its newest commit is told so on it.
 - **REQ-12 A request for changes isn't lost, nor in the way for ever.** One of the newest commit, or
   given after that commit was approved, keeps the pull request out, until it is merged. One from before
   the newest commit was approved doesn't. (Bruce, 2026-12-24, asked who decides

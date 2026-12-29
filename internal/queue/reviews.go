@@ -255,3 +255,38 @@ func (q *Queue) unmerged(ctx context.Context, e Entry) (string, string) {
 	}
 	return "the forge didn't merge it after it passed", long + ": is it still approved, and its merge asked for, by someone who may merge?"
 }
+
+// unapprovedWait is how long after its merge was asked for one is given to be approved, before it is said that it lacks that:
+// many ask first and approve next.
+const unapprovedWait = time.Minute
+
+// sayUnapproved says on a pull request whose merge is asked for that it isn't in the queue, for its approval is of an older
+// commit. The forge says nothing of that: after a push that merges its branch in, it may show the old approval as if it
+// counted, and its page only waits for the queue's status (docs/design.md, D14). One that no approver ever approved is left
+// alone: there the forge's page says what is missing. Once for each commit and time that its merge is asked for.
+func (q *Queue) sayUnapproved(ctx context.Context, p forge.Pull, asked time.Time, rs []forge.Review) {
+	var old *forge.Review
+	for _, r := range rs { // the last, dismissed by a push or not
+		if r.Approves && r.Commit != p.Head && slices.ContainsFunc(q.C.Approvers, func(a string) bool { return strings.EqualFold(a, r.User) }) {
+			old = &r
+		}
+	}
+	key := fmt.Sprintf("unapproved@%d@%s@%d", p.Number, p.Head, asked.Unix())
+	if old == nil || q.s.Told[key] || q.now().Sub(asked) < q.C.approveIn() {
+		return
+	}
+	// The comment before the status, as in say.
+	if err := q.F.Comment(ctx, q.C.Repo, p.Number, fmt.Sprintf("**Not in the merge queue: its newest commit, %s, needs an approval.**\n\n"+
+		"%s approved %s, an older commit. The page may still show that approval, but only one of the newest commit counts. "+
+		"Approve this commit and it joins by itself: its merge is asked for already. Updating the branch again would take another approval, and isn't needed: the queue checks it on the newest %s.",
+		short(p.Head), old.User, short(old.Commit), q.C.Branch)); err != nil {
+		q.logf("#%d: can't comment: %v", p.Number, err)
+		return // said at a later look
+	}
+	if q.s.Told == nil {
+		q.s.Told = map[string]bool{}
+	}
+	q.s.Told[key] = true
+	q.s.Untold = append(q.s.Untold, Notice{Title: fmt.Sprintf("that #%d needs an approval", p.Number), Number: p.Number, Head: p.Head,
+		Status: &forge.Status{Context: q.C.Context, State: "failure", Description: "not in the queue: its newest commit needs an approval", TargetURL: q.C.Page}})
+}
