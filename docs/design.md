@@ -265,6 +265,19 @@ that left, with why.
   it conflicts, or comes out otherwise, for most of them. AAE's boundary asks the same before one joins, so few spend a check on it.
   *What it rests on:* what is on the branch's line was put there by the forge, as it merged. A fast-forward or a rebase asked for by a person puts commits there with the dates that their author wrote. The forge's times are whole seconds: what falls in the very second of an approval isn't told from what came before it.
 
+- **D14 One that waits for an approval of its newest commit is told so** (Bruce, 2026-12-29, AAE's #2062). They had its branch
+  updated from the forge's page while it was in the queue, so it left, and asked for its merge again. The forge went on showing their
+  approval, though it was of the commit before, its page waited for `merge-queue`, and the queue left it out with no word. Now:
+  - one that leaves because its branch moved has the status `pending` on its new commit, which says what lets it in again: an
+    approval, and its merge asked for anew (the forge keeps the old request, which is to be cancelled first, D8);
+  - one whose merge has been asked for longer than a minute (`unapprovedWait`: many ask first and approve next), with an approval of
+    only an older commit, gets a comment that says which commit needs one, and the status `pending`, once for each commit and
+    asking. The approval alone then lets it join.
+
+  Not where the newest commit was approved and that was taken back, nor where the approver has asked for changes since; and one
+  that no approver ever approved is left alone, as the forge's page says that itself. `pending`, not `failure`: nothing failed, and AAE
+  tells an agent of a `failure` as of one that was thrown out.
+
 ## Forge facts it rests on (Forgejo 15.0.13 and 15.0.14, tried on a throwaway copy)
 
 - With `merge-queue` required, `apply_to_admins` and push off: a merging account's merge is
