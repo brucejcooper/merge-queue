@@ -27,7 +27,7 @@ One `Queue` for each protected branch (`internal/queue`), kept as a JSON file. E
    are those two, as the forge's own merge makes), pushed to `mq/<branch>/<number>` in the
    trials account's fork (D7). A conflict takes it out, said on it. The first push opens a pull
    request from that branch into the branch: **the check pull request**, titled
-   "merge-queue check of #N (never merged)", the trials account's own. If the forge made it
+   "merge-queue check of #N (automatic: ignore it, it closes by itself)", the trials account's own. If the forge made it
    and the reply was lost, the next look finds it open (409) and takes it. Later trials are pushed to the same branch, so
    the repository's check (pr.yml's `concurrency`) ends the one before. A conflict with one ahead that
    hasn't passed doesn't take it out yet (step 5), and nothing is tried behind one so held.

@@ -877,8 +877,8 @@ func (q *Queue) trials(ctx context.Context) error {
 		}
 		if e.Check == 0 {
 			n, err := q.trialsForge().OpenPull(ctx, c.Repo, c.ForkOwner+":"+q.branchOf(e.Number), c.Branch,
-				fmt.Sprintf("merge-queue check of #%d (never merged)", e.Number),
-				fmt.Sprintf("The merge queue's check of #%d as it will merge: %s, then #%d. This pull request is only where the check runs; it is never merged, and is closed when #%d leaves the queue.", e.Number, what, e.Number, e.Number))
+				fmt.Sprintf("merge-queue check of #%d (automatic: ignore it, it closes by itself)", e.Number),
+				fmt.Sprintf("**Nothing to do here: don't approve, merge or close this.** It closes by itself.\n\nThe merge queue's check of #%d as it will merge: %s, then #%d. This pull request is only where the check runs; it is never merged, and is closed when #%d leaves the queue.", e.Number, what, e.Number, e.Number))
 			if err != nil {
 				return err
 			}
