@@ -4,9 +4,9 @@
 # whatever the pull request says (pull_request_target), so a change to it counts
 # from the next pull request on.
 #
-# What it runs is the pull request's own code. A job on the homelab's runner reaches
-# the internet and the forge, and nothing else at home but what it may have by who it
-# is (homelab: hosts/runner/door.nix): a pull request's, nothing.
+# What it runs is the pull request's own code, so only on `pool`: the homelab's runner slots
+# that reach the internet and the forge, and nothing else at home but what a job may have by
+# who it is (homelab: hosts/runner/door.nix), which for a pull request's is nothing.
 # No secret, and the checkout keeps no token.
 name: pr
 

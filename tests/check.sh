@@ -6,7 +6,7 @@
 # Needs go, git, curl, python3 and nix; no C compiler.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Standard library only: no C, and the pr slot has no C compiler (its first run, #4).
+# Standard library only: no C, and the runner's slots have no C compiler (its first run, #4).
 export CGO_ENABLED=0
 work=$(mktemp -d)
 trap 'kill "$(cat "$work/forge/pid" 2>/dev/null)" 2>/dev/null || true; rm -rf "$work"' EXIT
