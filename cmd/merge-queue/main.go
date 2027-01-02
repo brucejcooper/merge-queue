@@ -168,6 +168,9 @@ func override(args []string) int {
 	}
 	if err := f.SetStatus(ctx, *repo, p.Head, forge.Status{Context: *context_, State: "success", Description: "override: " + *reason}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if err := f.Comment(ctx, *repo, *pr, "**No override:** the forge didn't take the status, so nothing has changed."); err != nil {
+			fmt.Fprintln(os.Stderr, "and that can't be written on the pull request:", err)
+		}
 		return 1
 	}
 	fmt.Printf("#%d at %s may merge now, without the queue's check.\n", *pr, p.Head)
