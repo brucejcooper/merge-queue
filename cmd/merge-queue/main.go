@@ -168,6 +168,14 @@ func override(args []string) int {
 	}
 	if err := f.SetStatus(ctx, *repo, p.Head, forge.Status{Context: *context_, State: "success", Description: "override: " + *reason}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		// Refused, or the answer was lost: then the forge may have done it.
+		said := "**Did the override go in?** That isn't known: the forge's answer to the status was lost. The commit's statuses say it, or the override can be given again."
+		if code := forge.Code(err); code >= 400 && code < 500 {
+			said = "**No override:** the forge didn't take the status, so nothing has changed."
+		}
+		if err := f.Comment(ctx, *repo, *pr, said); err != nil {
+			fmt.Fprintln(os.Stderr, "and that can't be written on the pull request:", err)
+		}
 		return 1
 	}
 	fmt.Printf("#%d at %s may merge now, without the queue's check.\n", *pr, p.Head)

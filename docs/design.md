@@ -115,17 +115,17 @@ that left, with why.
   for administrators too, and nobody pushes to main. So the merge button refuses everyone until
   the queue has passed the pull request, whoever asked and through whatever tool.
 - **D3 Who can open the gate.** Forgejo 15 lets any account with write on the repository set
-  any status: it can't limit a required status to one writer. Those that can: the accounts
-  with write (Bruce, `aae-merge`, the queue's account), the Actions token of a run in the
-  repository that isn't a fork's pull request (main's own workflow; and a pull request from a
-  branch of the repository itself, whose check runs its code with a write token, as today),
-  and any token of Bruce's. Deploy keys can't. A forge administrator can also merge past any
+  any status: it can't limit a required status to one writer. Nor does it keep a token that
+  writes from the check of a branch in the repository itself. Ours does both since January 2027, by a
+  patch (the homelab's `hosts/forgejo/checks-own-word.patch`): a status that a rule asks for comes only
+  from the user of its name, here the queue's account, or from an administrator; and a pull request's job only
+  reads. On a forge without it, whoever may write can open the gate. Deploy keys can't. A forge administrator can also merge past any
   protection (`force_merge`: Forgejo 15.0.13 lets an instance administrator through whatever
   `apply_to_admins` says, `services/pull/check.go`). So every way round is seen instead: a
   commit on the branch that the queue didn't let in is told to Bruce, and the queue checks the
   rest again on it.
 - **D4 The override sets the status, never lifts the rule.** `merge-queue override -repo R -pr N
-  -reason "..."`, with the token of whoever gives it, writes the reason on the pull request
+  -reason "..."`, with the token of whoever gives it (on our forge an administrator, D3), writes the reason on the pull request
   first, then sets `merge-queue` `success` on its head: one named pull request, deliberate, on
   the record under that person's name, and nothing to put back, since the rule never moved. A
   commit that must go in is made a pull request first. It works while the queue is down.

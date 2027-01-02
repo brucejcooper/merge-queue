@@ -68,7 +68,8 @@ When the queue itself is broken, one named pull request may go in without its ch
 
     MERGE_QUEUE_TOKEN=<your token> merge-queue override -repo owner/name -pr N -reason "why"
 
-It writes the reason on the pull request, then sets the status. The rule is never lifted.
+It writes the reason on the pull request, then sets the status, and says there if the forge didn't take it
+(a forge may take it from an administrator alone: ours does, design.md D3). The rule is never lifted.
 
 ## Tests
 
