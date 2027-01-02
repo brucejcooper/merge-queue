@@ -61,8 +61,8 @@ inside a batch could not be traced to its own merge.
   and the last that left it, with why.
 - **REQ-9 The check's rights don't grow.** What a check runs is pull-request code that nobody
   but a reviewer may have read: it runs as a pull request's check runs today (the repository's
-  own pull-request workflow, main's copy of it, on the runner slots pull requests have, with a
-  token that only reads). A pull request that changes the workflow counts only from main's copy.
+  own pull-request workflow, main's copy of it, in a runner slot that reaches only the internet and the
+  forge, with a token that only reads and no identity to ask for more with). A pull request that changes the workflow counts only from main's copy.
 - **REQ-10 Exceptions are deliberate and seen.** The only way round is an override: for one
   named pull request, with a reason, by whoever may give it, logged on the pull request where
   Bruce sees it. A change to the branch's protection, or a commit on the branch the queue didn't
@@ -73,5 +73,5 @@ inside a batch could not be traced to its own merge.
   merges (pr.yml, `tests/check.sh`): the queue's cases against a real Forgejo of the real forge's
   release, none skipped, and the package the homelab runs. Main requires that check, once it is
   seen to run (the homelab's `aae-dev.nix`, `merge.checks`). A fault here would stop every merge
-  it gates. Each check fetches the Forgejo release from codeberg (the `pr` slot keeps no cache):
+  it gates. Each check fetches the Forgejo release from codeberg (the runner's slots keep no cache):
   while codeberg is down, checks here fail, and nothing merges unchecked.

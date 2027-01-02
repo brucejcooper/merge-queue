@@ -98,9 +98,9 @@ that left, with why.
 - **D1 Our own small service, not gitea-mq or shunt** (2026-12-20). Both test a temporary
   branch pushed into the repository itself, checked by a `push` workflow. A push runs the
   workflow file of the pushed commit, which the pull request can change, with the repository's
-  write token, on any runner it names (main's deploy runner too). Today a pull request's code
-  gets a token that only reads, the pull requests' runner slots, and main's copy of the workflow
-  (`pull_request_target`). Keeping that (REQ-9) needs the trial checked as a pull request from a
+  write token, its secrets, and an identity that may ask the runner for more than the internet.
+  Today a pull request's code gets a token that only reads, no identity, and main's copy of the
+  workflow (`pull_request_target`). Keeping that (REQ-9) needs the trial checked as a pull request from a
   fork, which neither does. Besides: gitea-mq checks one at a time (its several at once is a
   batch, landed by a fast-forward, which Bruce turned down), and needs PostgreSQL; shunt
   batches and bisects, and needs repository admin. Taken from them: the gate is a required
